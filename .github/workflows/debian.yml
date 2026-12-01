@@ -10,9 +10,8 @@
 # distro's glibc (portable .deb). The build uses the system gcc toolchain and
 # overrides rust/.cargo/config.toml's clang+mold linker, so no Nix is needed.
 #
-# Required repo secrets to publish:
-#   AWS_ACCESS_KEY_ID         AWS access key for the packages.o1test.net bucket
-#   AWS_SECRET_ACCESS_KEY     AWS secret key
+# Publishing uses GitHub OIDC (no long-lived AWS keys). Required repo variable:
+#   AWS_ROLE_ARN   IAM role that trusts tags v* of this repo and may write packages.o1test.net
 name: Debian package
 
 on:
@@ -28,6 +27,10 @@ permissions:
 jobs:
   deb:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # OIDC token for AWS (the role trusts only tags v* of this repo)
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -110,13 +113,17 @@ jobs:
           name: mina-indexer-${{ matrix.codename }}
           path: rust/target/debian/*.deb
 
+      # 1-hour AWS credentials for vars.AWS_ROLE_ARN; exports AWS_ACCESS_KEY_ID/SECRET/SESSION_TOKEN
+      - name: AWS credentials (OIDC)
+        if: github.ref_type == 'tag' && vars.AWS_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: us-west-2
+
       - name: Publish to packages.o1test.net
-        if: >-
-          github.ref_type == 'tag'
-          && env.APT_S3_ACCESS_KEY_ID != ''
+        if: github.ref_type == 'tag' && vars.AWS_ROLE_ARN != ''
         env:
-          APT_S3_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          APT_S3_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           CODENAME: ${{ matrix.codename }}
           LANG: en_US.UTF-8
           LC_ALL: en_US.UTF-8
@@ -135,7 +142,5 @@ jobs:
             --codename="$CODENAME" \
             --component="$COMPONENT" \
             --preserve-versions --lock \
-            --access-key-id="$APT_S3_ACCESS_KEY_ID" \
-            --secret-access-key="$APT_S3_SECRET_ACCESS_KEY" \
             --cache-control=max-age=120 \
             rust/target/debian/*.deb
