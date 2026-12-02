@@ -99,6 +99,7 @@ first event. Source: `rust/src/metrics.rs`.
 | Metric | Meaning |
 |---|---|
 | `mina_indexer_db_sst_files_bytes` | On-disk SST footprint (the real disk usage), all column families |
+| `mina_indexer_db_sst_files` | Number of live SST files, all column families (each is held open) |
 | `mina_indexer_db_estimated_live_data_bytes` | Estimated logical live data size |
 | `mina_indexer_db_estimated_num_keys` | Estimated total key count |
 
@@ -106,7 +107,8 @@ first event. Source: `rust/src/metrics.rs`.
 | Metric | Meaning |
 |---|---|
 | `mina_indexer_process_resident_memory_bytes` | Process RSS (from `/proc/self/status`) |
-| `mina_indexer_process_open_fds` | Open file descriptors (watch vs the `ulimit -n` 4096 floor) |
+| `mina_indexer_process_open_fds` | Open file descriptors. Mostly SST files: an fd count far above `mina_indexer_db_sst_files` points to a leak |
+| `mina_indexer_process_max_fds` | Soft `ulimit -n` of the process (`0` if unknown or unlimited) |
 | `mina_indexer_db_block_cache_bytes` | speedb block-cache RAM (read working set) |
 | `mina_indexer_db_table_readers_bytes` | RAM held by SST index/filter blocks |
 | `mina_indexer_db_running_compactions` | Compactions currently running |
