@@ -98,7 +98,7 @@ first event. Source: `rust/src/metrics.rs`.
 ### Storage (gauges, refreshed at scrape time)
 | Metric | Meaning |
 |---|---|
-| `mina_indexer_db_sst_files_bytes` | On-disk SST footprint (the real disk usage) |
+| `mina_indexer_db_sst_files_bytes` | On-disk SST footprint (the real disk usage), all column families |
 | `mina_indexer_db_estimated_live_data_bytes` | Estimated logical live data size |
 | `mina_indexer_db_estimated_num_keys` | Estimated total key count |
 

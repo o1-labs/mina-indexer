@@ -612,18 +612,14 @@ impl IndexerStore {
             .unwrap()
     }
 
+    /// Estimated live (logical) data size, over all column families
     pub fn estimate_live_data_size(&self) -> u64 {
-        self.database
-            .property_int_value(speedb::properties::ESTIMATE_LIVE_DATA_SIZE)
-            .unwrap()
-            .unwrap()
+        self.sum_cf_property(speedb::properties::ESTIMATE_LIVE_DATA_SIZE)
     }
 
+    /// Estimated number of keys, over all column families
     pub fn estimate_num_keys(&self) -> u64 {
-        self.database
-            .property_int_value(speedb::properties::ESTIMATE_NUM_KEYS)
-            .unwrap()
-            .unwrap()
+        self.sum_cf_property(speedb::properties::ESTIMATE_NUM_KEYS)
     }
 
     pub fn cur_size_all_mem_tables(&self) -> u64 {
@@ -633,20 +629,40 @@ impl IndexerStore {
             .unwrap()
     }
 
-    /// Total on-disk size of the store's SST files in bytes — the actual disk
-    /// footprint (unlike the logical [`estimate_live_data_size`]). `0` if the
-    /// property is unavailable.
+    /// Total on-disk size of the store's SST files in bytes, over all column
+    /// families — the actual disk footprint (unlike the logical
+    /// [`estimate_live_data_size`]).
     ///
     /// [`estimate_live_data_size`]: Self::estimate_live_data_size
     pub fn total_sst_files_size(&self) -> u64 {
+        self.sum_cf_property(speedb::properties::TOTAL_SST_FILES_SIZE)
+    }
+
+    /// Names of all column families of the store, `default` included
+    fn cf_names() -> impl Iterator<Item = &'static str> {
+        std::iter::once(speedb::DEFAULT_COLUMN_FAMILY_NAME)
+            .chain(Self::COLUMN_FAMILIES.iter().copied())
+    }
+
+    /// Integer property of one column family, `0` if it is unavailable
+    fn cf_property(&self, cf: &str, prop: &speedb::properties::PropName) -> u64 {
         self.database
-            .property_int_value(speedb::properties::TOTAL_SST_FILES_SIZE)
-            .ok()
-            .flatten()
+            .cf_handle(cf)
+            .and_then(|cf| self.database.property_int_value_cf(cf, prop).ok().flatten())
             .unwrap_or(0)
     }
 
-    fn u64_property(&self, prop: &'static speedb::properties::PropName) -> u64 {
+    /// Integer property, summed over all column families.
+    ///
+    /// The database-level `property_int_value` reads only the `default` column
+    /// family, which holds almost no data: the store keeps its data in the
+    /// named column families.
+    fn sum_cf_property(&self, prop: &speedb::properties::PropName) -> u64 {
+        Self::cf_names().map(|cf| self.cf_property(cf, prop)).sum()
+    }
+
+    /// Integer database-wide property, `0` if it is unavailable
+    fn db_property(&self, prop: &speedb::properties::PropName) -> u64 {
         self.database
             .property_int_value(prop)
             .ok()
@@ -654,26 +670,109 @@ impl IndexerStore {
             .unwrap_or(0)
     }
 
-    /// Bytes of RAM the speedb block cache is currently using (read working
+    /// Bytes of RAM the speedb block caches are currently using (read working
     /// set).
+    ///
+    /// The `default` column family has its own cache. The named column
+    /// families share one cache: their options are clones of one `Options`,
+    /// so they share its table factory. Any one of them reports the full
+    /// shared cache; a sum would count it once per column family.
     pub fn block_cache_usage(&self) -> u64 {
-        self.u64_property(speedb::properties::BLOCK_CACHE_USAGE)
+        let prop = speedb::properties::BLOCK_CACHE_USAGE;
+        self.cf_property(speedb::DEFAULT_COLUMN_FAMILY_NAME, prop)
+            + self.cf_property(Self::COLUMN_FAMILIES[0], prop)
     }
 
     /// Estimated bytes of RAM held by SST index/filter blocks ("table
-    /// readers").
+    /// readers"), over all column families.
     pub fn table_readers_mem(&self) -> u64 {
-        self.u64_property(speedb::properties::ESTIMATE_TABLE_READERS_MEM)
+        self.sum_cf_property(speedb::properties::ESTIMATE_TABLE_READERS_MEM)
     }
 
-    /// Number of compactions currently running.
+    /// Number of compactions currently running (database-wide).
     pub fn num_running_compactions(&self) -> u64 {
-        self.u64_property(speedb::properties::NUM_RUNNING_COMPACTIONS)
+        self.db_property(speedb::properties::NUM_RUNNING_COMPACTIONS)
     }
 
-    /// `1` if at least one compaction is pending, else `0` (compaction
-    /// backlog).
+    /// `1` if a compaction is pending in at least one column family, else `0`
+    /// (compaction backlog).
     pub fn compaction_pending(&self) -> u64 {
-        self.u64_property(speedb::properties::COMPACTION_PENDING)
+        let prop = speedb::properties::COMPACTION_PENDING;
+        Self::cf_names()
+            .any(|cf| self.cf_property(cf, prop) > 0)
+            .into()
+    }
+}
+
+#[cfg(test)]
+mod property_tests {
+    use super::IndexerStore;
+    use tempfile::TempDir;
+
+    /// Writes `n` keys of 1 KiB to the column family `cf`
+    fn fill(store: &IndexerStore, cf: &str, n: u32) -> anyhow::Result<()> {
+        let cf = store.database.cf_handle(cf).expect("column family");
+        for i in 0..n {
+            store.database.put_cf(cf, i.to_be_bytes(), [7u8; 1024])?;
+        }
+        // `flush()` alone writes only the `default` column family
+        store.database.flush_cf(cf)?;
+        Ok(())
+    }
+
+    #[test]
+    fn size_properties_cover_every_column_family() -> anyhow::Result<()> {
+        let dir = TempDir::new()?;
+        let store = IndexerStore::new(dir.path(), true)?;
+        let (a, b) = (
+            IndexerStore::COLUMN_FAMILIES[0],
+            IndexerStore::COLUMN_FAMILIES[1],
+        );
+
+        fill(&store, a, 1000)?;
+        fill(&store, b, 1000)?;
+
+        // the database-level read sees the `default` column family only
+        let default_only = store
+            .database
+            .property_int_value(speedb::properties::TOTAL_SST_FILES_SIZE)?
+            .unwrap_or(0);
+        let prop = speedb::properties::TOTAL_SST_FILES_SIZE;
+        let (size_a, size_b) = (store.cf_property(a, prop), store.cf_property(b, prop));
+        assert!(size_a > 0 && size_b > 0);
+        assert_eq!(store.total_sst_files_size(), default_only + size_a + size_b);
+        assert!(store.estimate_num_keys() >= 2000);
+        assert!(store.estimate_live_data_size() > 0);
+        Ok(())
+    }
+
+    #[test]
+    fn named_column_families_share_one_block_cache() -> anyhow::Result<()> {
+        let dir = TempDir::new()?;
+        let store = IndexerStore::new(dir.path(), true)?;
+        let (a, b) = (
+            IndexerStore::COLUMN_FAMILIES[0],
+            IndexerStore::COLUMN_FAMILIES[1],
+        );
+
+        fill(&store, a, 1000)?;
+
+        // read only from `a`: its blocks go into the cache
+        let cf = store.database.cf_handle(a).expect("column family");
+        for i in 0..1000u32 {
+            assert!(store.database.get_cf(cf, i.to_be_bytes())?.is_some());
+        }
+
+        let prop = speedb::properties::BLOCK_CACHE_USAGE;
+        let usage_a = store.cf_property(a, prop);
+        assert!(usage_a > 0);
+        // `b` was never read, so it reports `a`'s blocks only if the cache is
+        // shared
+        assert_eq!(store.cf_property(b, prop), usage_a);
+        // the `default` column family has its own cache
+        let usage_default = store.cf_property(speedb::DEFAULT_COLUMN_FAMILY_NAME, prop);
+        assert!(usage_default < usage_a);
+        assert_eq!(store.block_cache_usage(), usage_default + usage_a);
+        Ok(())
     }
 }
