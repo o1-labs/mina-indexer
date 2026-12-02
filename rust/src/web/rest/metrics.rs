@@ -29,6 +29,7 @@ pub async fn get_metrics(store: Data<Arc<IndexerStore>>) -> HttpResponse {
     let db = store.as_ref();
     metrics::DB_ESTIMATED_LIVE_DATA_BYTES.set(db.estimate_live_data_size() as i64);
     metrics::DB_SST_FILES_BYTES.set(db.total_sst_files_size() as i64);
+    metrics::DB_SST_FILES.set(db.num_sst_files() as i64);
     metrics::DB_ESTIMATED_NUM_KEYS.set(db.estimate_num_keys() as i64);
 
     // Store & process resource gauges (memory / compaction / fd pressure).
@@ -38,6 +39,7 @@ pub async fn get_metrics(store: Data<Arc<IndexerStore>>) -> HttpResponse {
     metrics::DB_COMPACTION_PENDING.set(db.compaction_pending() as i64);
     metrics::PROCESS_RESIDENT_MEMORY_BYTES.set(metrics::resident_memory_bytes() as i64);
     metrics::PROCESS_OPEN_FDS.set(metrics::open_fd_count() as i64);
+    metrics::PROCESS_MAX_FDS.set(metrics::max_fd_limit() as i64);
 
     HttpResponse::Ok()
         .content_type(ContentType::plaintext())

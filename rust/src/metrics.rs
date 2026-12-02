@@ -166,6 +166,17 @@ pub static DB_SST_FILES_BYTES: LazyLock<IntGauge> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// Number of live SST files across the whole store. Scrape-time gauge. speedb
+/// keeps every SST file open, so this explains most of
+/// `mina_indexer_process_open_fds`; an fd count well above it points to a leak.
+pub static DB_SST_FILES: LazyLock<IntGauge> = LazyLock::new(|| {
+    register_int_gauge!(
+        "mina_indexer_db_sst_files",
+        "Number of live SST files in the speedb store (each held open)"
+    )
+    .unwrap()
+});
+
 /// Estimated number of keys across the whole store. Scrape-time gauge; a
 /// coarse growth/size proxy.
 pub static DB_ESTIMATED_NUM_KEYS: LazyLock<IntGauge> = LazyLock::new(|| {
@@ -225,11 +236,21 @@ pub static PROCESS_RESIDENT_MEMORY_BYTES: LazyLock<IntGauge> = LazyLock::new(|| 
 
 /// Number of open file descriptors held by the process. Scrape-time gauge
 /// (counts `/proc/self/fd` on Linux; 0 elsewhere). The indexer opens many SST
-/// files — watch this against the `ulimit -n` floor of 4096.
+/// files — watch this against `mina_indexer_process_max_fds`.
 pub static PROCESS_OPEN_FDS: LazyLock<IntGauge> = LazyLock::new(|| {
     register_int_gauge!(
         "mina_indexer_process_open_fds",
         "Number of open file descriptors held by the indexer process"
+    )
+    .unwrap()
+});
+
+/// The process's soft open-file limit (`ulimit -n`). Scrape-time gauge (from
+/// `/proc/self/limits` on Linux; 0 elsewhere or if unlimited).
+pub static PROCESS_MAX_FDS: LazyLock<IntGauge> = LazyLock::new(|| {
+    register_int_gauge!(
+        "mina_indexer_process_max_fds",
+        "Soft limit on open file descriptors of the indexer process"
     )
     .unwrap()
 });
@@ -253,6 +274,7 @@ pub fn init() {
     LazyLock::force(&FETCH_BLOCKS_DOWNLOADED);
     LazyLock::force(&DB_ESTIMATED_LIVE_DATA_BYTES);
     LazyLock::force(&DB_SST_FILES_BYTES);
+    LazyLock::force(&DB_SST_FILES);
     LazyLock::force(&DB_ESTIMATED_NUM_KEYS);
     LazyLock::force(&DB_BLOCK_CACHE_BYTES);
     LazyLock::force(&DB_TABLE_READERS_BYTES);
@@ -260,6 +282,7 @@ pub fn init() {
     LazyLock::force(&DB_COMPACTION_PENDING);
     LazyLock::force(&PROCESS_RESIDENT_MEMORY_BYTES);
     LazyLock::force(&PROCESS_OPEN_FDS);
+    LazyLock::force(&PROCESS_MAX_FDS);
 }
 
 /// Encode the default registry in Prometheus text exposition format.
@@ -303,9 +326,43 @@ pub fn open_fd_count() -> u64 {
         .unwrap_or(0)
 }
 
+/// Soft open-file limit of this process, from `/proc/self/limits` (Linux). `0`
+/// on other platforms, on read failure, or if the limit is `unlimited`.
+pub fn max_fd_limit() -> u64 {
+    std::fs::read_to_string("/proc/self/limits")
+        .ok()
+        .and_then(|s| parse_max_open_files(&s))
+        .unwrap_or(0)
+}
+
+/// Parse the soft limit of the `Max open files` line of `/proc/self/limits`.
+fn parse_max_open_files(limits: &str) -> Option<u64> {
+    // e.g. "Max open files            1048576              1048576
+    // files"
+    let rest = limits
+        .lines()
+        .find_map(|line| line.strip_prefix("Max open files"))?;
+    rest.split_whitespace().next()?.parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_vmrss_bytes;
+    use super::{parse_max_open_files, parse_vmrss_bytes};
+
+    #[test]
+    fn parses_soft_max_open_files() {
+        let limits = "Limit                     Soft Limit           Hard Limit           Units     \n\
+                      Max processes             127431               127431               processes \n\
+                      Max open files            65536                1048576              files     \n";
+        assert_eq!(parse_max_open_files(limits), Some(65536));
+    }
+
+    #[test]
+    fn unlimited_or_missing_max_open_files_is_none() {
+        let limits = "Max open files            unlimited            unlimited            files\n";
+        assert_eq!(parse_max_open_files(limits), None);
+        assert_eq!(parse_max_open_files("Max processes 1 1 processes\n"), None);
+    }
 
     #[test]
     fn parses_vmrss_line_to_bytes() {

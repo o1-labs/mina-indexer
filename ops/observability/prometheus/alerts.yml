@@ -190,14 +190,18 @@ groups:
           summary: "Indexer DB projected to exceed budget within 7d"
           description: "Linear projection of on-disk SST size over the next 7 days exceeds the configured budget — capacity-plan ahead of exhaustion."
 
-      # File-descriptor pressure. The indexer opens many SST files; crossing the
-      # `ulimit -n` floor of 4096 crashes it. Warn well before that.
-      # TUNE: raise the 3200 (~80% of 4096) if you run a higher LimitNOFILE.
+      # File-descriptor pressure. speedb keeps every SST file open, so open fds
+      # grow with the store (compare with `mina_indexer_db_sst_files`). Reaching
+      # the `ulimit -n` soft limit crashes the indexer. Warn at 80% of the limit
+      # the process really has (`mina_indexer_process_max_fds`; 0 if unknown or
+      # unlimited, which disables the alert).
       - alert: IndexerOpenFdsHigh
-        expr: mina_indexer_process_open_fds > 3200
+        expr: |
+          mina_indexer_process_max_fds > 0
+          and mina_indexer_process_open_fds / mina_indexer_process_max_fds > 0.8
         for: 10m
         labels:
           severity: warning
         annotations:
-          summary: "Indexer open file descriptors high ({{ $value }})"
-          description: "Open fds are approaching the ulimit -n 4096 floor; raise LimitNOFILE / --ulimit nofile before the indexer hits the cap and crashes."
+          summary: "Indexer open file descriptors at {{ $value | humanizePercentage }} of the limit"
+          description: "Open fds are approaching the process's ulimit -n; raise LimitNOFILE / --ulimit nofile before the indexer hits the cap and crashes."
