@@ -92,18 +92,22 @@
 
         # Baked genesis ledgers (state dumps) for the configless network images.
         # Fetched at build time (fixed-output), decompressed to /data on first boot.
+        # Served from gs://state-dumps-at-hardforks: the permanent, anonymously
+        # readable copy of the hard-fork state dumps (gitops gcs-lifecycle, no
+        # Delete rule). The original paths under o1labs-gitops-infrastructure/
+        # {devnet,mainnet}/ are deleted after 90 days.
         # devnet genesis ledger = the o1labs-gitops state dump of the 2026-08-19 fork:
         # taken at the fork's previous block 3NLYmfj4 (its `proof.fork`), whose
         # ledger is the genesis ledger of the embedded fork genesis 3NLT7n4L @545434.
         devnetGenesisGz = pkgs.fetchurl {
-          url = "https://storage.googleapis.com/o1labs-gitops-infrastructure/devnet/devnet-state-dump-3NLYmfj4U9Fbbvruz3QJj2j8WJyjhGtq4LgYvo7oW1WZm16uEKib-7afaf8cdc1aedd2319b4f005a29f204e36168251fd6a8cab4073d2dd0083149b.json.gz";
+          url = "https://storage.googleapis.com/state-dumps-at-hardforks/devnet/devnet-state-dump-3NLYmfj4U9Fbbvruz3QJj2j8WJyjhGtq4LgYvo7oW1WZm16uEKib-7afaf8cdc1aedd2319b4f005a29f204e36168251fd6a8cab4073d2dd0083149b.json.gz";
           sha256 = "0vk2nilzpbm3qsbh8jzvsvinv28da0gb0jj9gz5p5vpij6m37mhp";
         };
         # mainnet genesis ledger = the o1labs-gitops state dump of the 2026-09-03
         # mesa fork, taken at the fork genesis 3NLntCRR @548147 itself: its ledger
         # hash is the embedded genesis block's genesis ledger hash (jwo3EM3z…).
         mainnetGenesisGz = pkgs.fetchurl {
-          url = "https://storage.googleapis.com/o1labs-gitops-infrastructure/mainnet/mainnet-state-dump-3NLntCRR9RvjtzP24Q1dRvdhmpjiPvfKGaJmAZuJgYoqGpevqDR7-1987c8d894439277d9d8155f5af07160f79ea07a51de38126872eb9afecb91a8.json.gz";
+          url = "https://storage.googleapis.com/state-dumps-at-hardforks/mainnet/mainnet-state-dump-3NLntCRR9RvjtzP24Q1dRvdhmpjiPvfKGaJmAZuJgYoqGpevqDR7-1987c8d894439277d9d8155f5af07160f79ea07a51de38126872eb9afecb91a8.json.gz";
           sha256 = "121z7n3cm80mngrr6z4zdlggsqz2a4z3n0hnsbvhmx9v9kld2kdk";
         };
         # Factory for a configless per-network indexer image. Everything the
