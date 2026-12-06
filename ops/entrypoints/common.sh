@@ -60,8 +60,8 @@ if [ "$BOOTSTRAP_HEALTH_PORT" -gt 0 ] 2>/dev/null; then
   trap 'stop_bootstrap_health' EXIT
 fi
 
-# Hardfork networks (devnet) ship a gzipped genesis ledger we decompress
-# to /data on first boot; mainnet's ledger is embedded in the binary.
+# Hardfork networks (devnet and mainnet, since the Mesa fork) ship a gzipped
+# genesis ledger we decompress to /data on first boot.
 ledger_args=()
 if [ -n "${GENESIS_GZ:-}" ]; then
   GEN="/data/${NETWORK}-genesis.json"
