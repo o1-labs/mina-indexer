@@ -1,6 +1,24 @@
 //! GraphQL `actions` endpoint
+//!
+//! The endpoint has two forms:
+//! - `actions(input: ...)`: the archive-node-api form. One row for each block,
+//!   with `blockInfo`, `actionData` and `actionState` (see
+//!   [`super::archive_compat`]).
+//! - `actions(query: ...)`: the indexer form. One row for each field element,
+//!   with `action`, `txn` and `block`.
+//!
+//! A row holds only the fields of the form that the query uses. The other
+//! fields are null (`actionState` is not null, but its five fields are).
 
-use super::{block::BlockInfo, db, txn::TxnInfo};
+use super::{
+    archive_compat::{
+        self, ActionData, ActionFilterOptionsInput, ActionStates, ActionsOfBlock, ArchiveBlockInfo,
+        TransactionInfo,
+    },
+    block::BlockInfo,
+    db,
+    txn::TxnInfo,
+};
 use crate::{
     base::public_key::PublicKey,
     block::store::BlockStore,
@@ -42,16 +60,33 @@ pub enum ActionsSortByInput {
     BlockHeightAsc,
 }
 
+/// Actions of one block (`input` argument), or one action field element
+/// (`query` argument)
 #[derive(SimpleObject, Debug)]
+#[graphql(name = "ActionOutput")]
 pub struct Action {
-    /// Value action data
-    pub action: String,
+    /// Block of the actions. Only with the `input` argument
+    pub block_info: Option<ArchiveBlockInfo>,
 
-    /// Value action txn
-    pub txn: TxnInfo,
+    /// Always null, as in the archive-node-api. Each element of `actionData`
+    /// holds its `transactionInfo`
+    pub transaction_info: Option<TransactionInfo>,
 
-    /// Value action block
-    pub block: BlockInfo,
+    /// Actions of the account in the block. Only with the `input` argument
+    pub action_data: Option<Vec<Option<ActionData>>>,
+
+    /// The account's action states after the block. With the `query`
+    /// argument, the five states are null
+    pub action_state: ActionStates,
+
+    /// Value action data. Only with the `query` argument
+    pub action: Option<String>,
+
+    /// Value action txn. Only with the `query` argument
+    pub txn: Option<TxnInfo>,
+
+    /// Value action block. Only with the `query` argument
+    pub block: Option<BlockInfo>,
 }
 
 #[derive(Default)]
@@ -59,55 +94,38 @@ pub struct ActionsQueryRoot;
 
 #[Object]
 impl ActionsQueryRoot {
+    /// Actions of a zkApp account.
+    ///
+    /// Give exactly one of `input` and `query`. `input` gives the
+    /// archive-node-api answer: one row for each block, with `blockInfo`,
+    /// `actionData` and `actionState`. `query` gives one row for each action
+    /// field element, with `action`, `txn` and `block`; `sortBy`, `limit` and
+    /// `offset` apply only to `query`.
     // Cache for 1 hour
     #[graphql(cache_control(max_age = 3600))]
     async fn actions(
         &self,
         ctx: &Context<'_>,
-        query: ActionsQueryInput,
+        input: Option<ActionFilterOptionsInput>,
+        query: Option<ActionsQueryInput>,
         sort_by: Option<ActionsSortByInput>,
         #[graphql(default = 100)] limit: usize,
         // `offset`: matching actions to skip before `limit`. Pair with
         // `actionsCount(query)` for total-count / page math.
         #[graphql(default = 0)] offset: usize,
-    ) -> Result<Option<Vec<Action>>> {
-        let limit = limit.min(crate::constants::GRAPHQL_MAX_PAGE_SIZE);
+    ) -> Result<Option<Vec<Option<Action>>>> {
         let db = db(ctx);
 
-        let (public_key, token) = query.validate()?;
-
-        let direction = match sort_by.unwrap_or_default() {
-            ActionsSortByInput::BlockHeightAsc => Direction::Forward,
-            ActionsSortByInput::BlockHeightDesc => Direction::Reverse,
-        };
-        let index = match direction {
-            Direction::Forward => query.start_action_index,
-            Direction::Reverse => query.end_action_index,
+        let actions = match (input, query) {
+            (Some(input), None) => archive_compat::actions(db, &input)?
+                .into_iter()
+                .map(Action::from)
+                .collect::<Vec<_>>(),
+            (None, Some(query)) => query_actions(db, &query, sort_by, limit, offset)?,
+            _ => return Err(async_graphql::Error::new(archive_compat::ONE_ARGUMENT)),
         };
 
-        let mut actions = Vec::with_capacity(limit);
-        let mut skipped = 0;
-        for (key, value) in db
-            .actions_iterator(&public_key, &token, index, direction)
-            .flatten()
-        {
-            if actions.len() >= limit {
-                break;
-            }
-
-            let index = zkapp_action_index(&key);
-            let action: ActionStateWithMeta = serde_json::from_slice(&value)?;
-
-            if query.matches(&action, index) {
-                if skipped < offset {
-                    skipped += 1;
-                    continue;
-                }
-                actions.push(Action::new(db, action)?);
-            }
-        }
-
-        Ok(Some(actions))
+        Ok(Some(actions.into_iter().map(Some).collect()))
     }
 
     /// Total actions matching `query` -- the count companion to `actions`. Applies
@@ -131,6 +149,52 @@ impl ActionsQueryRoot {
         }
         Ok(count)
     }
+}
+
+/// The `query` form of `actions`: one row for each action field element
+fn query_actions(
+    db: &IndexerStore,
+    query: &ActionsQueryInput,
+    sort_by: Option<ActionsSortByInput>,
+    limit: usize,
+    offset: usize,
+) -> Result<Vec<Action>> {
+    let limit = limit.min(crate::constants::GRAPHQL_MAX_PAGE_SIZE);
+
+    let (public_key, token) = query.validate()?;
+
+    let direction = match sort_by.unwrap_or_default() {
+        ActionsSortByInput::BlockHeightAsc => Direction::Forward,
+        ActionsSortByInput::BlockHeightDesc => Direction::Reverse,
+    };
+    let index = match direction {
+        Direction::Forward => query.start_action_index,
+        Direction::Reverse => query.end_action_index,
+    };
+
+    let mut actions = Vec::with_capacity(limit);
+    let mut skipped = 0;
+    for (key, value) in db
+        .actions_iterator(&public_key, &token, index, direction)
+        .flatten()
+    {
+        if actions.len() >= limit {
+            break;
+        }
+
+        let index = zkapp_action_index(&key);
+        let action: ActionStateWithMeta = serde_json::from_slice(&value)?;
+
+        if query.matches(&action, index) {
+            if skipped < offset {
+                skipped += 1;
+                continue;
+            }
+            actions.push(Action::new(db, action)?);
+        }
+    }
+
+    Ok(actions)
 }
 
 impl Action {
@@ -162,19 +226,37 @@ impl Action {
         let status = format!("{:?}", cmd.status);
 
         Ok(Self {
-            action: action.action.0,
-            txn: TxnInfo {
+            block_info: None,
+            transaction_info: None,
+            action_data: None,
+            action_state: ActionStates::default(),
+            action: Some(action.action.0),
+            txn: Some(TxnInfo {
                 memo,
                 status,
                 txn_hash: action.txn_hash.to_string(),
-            },
-            block: BlockInfo {
+            }),
+            block: Some(BlockInfo {
                 canonicity,
                 global_slot,
                 state_hash: action.state_hash.0,
                 height: action.block_height,
-            },
+            }),
         })
+    }
+}
+
+impl From<ActionsOfBlock> for Action {
+    fn from(value: ActionsOfBlock) -> Self {
+        Self {
+            block_info: Some(value.block_info),
+            transaction_info: None,
+            action_data: Some(value.data.into_iter().map(|a| Some(a.into())).collect()),
+            action_state: value.action_states.into(),
+            action: None,
+            txn: None,
+            block: None,
+        }
     }
 }
 

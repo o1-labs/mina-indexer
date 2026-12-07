@@ -118,19 +118,96 @@ type AccountWithMeta {
 	block_height: Int!
 }
 
-type Action {
+"""
+One action of an account update
+"""
+type ActionData {
 	"""
-	Value action data
+	Synthetic id of the account update. Unique in one block. Not the row
+	id of an archive database
 	"""
-	action: String!
+	accountUpdateId: String!
+	transactionInfo: TransactionInfo
 	"""
-	Value action txn
+	Field elements of the action, as decimal text
 	"""
-	txn: TxnInfo!
+	data: [String]!
+}
+
+"""
+Filter actions from a specific account (archive-node-api compatible)
+
+The server limits the block range to 10,000 blocks. With no `from` and
+no `to`, the answer covers the last 10,000 blocks.
+"""
+input ActionFilterOptionsInput {
+	address: String!
+	tokenId: String
+	status: BlockStatusFilter
 	"""
-	Value action block
+	Mina block height to filter actions to, exclusive
 	"""
-	block: BlockInfo!
+	to: Int
+	"""
+	Mina block height to filter actions from, inclusive
+	"""
+	from: Int
+	"""
+	Filter for actions that happened after this action state, inclusive
+	"""
+	fromActionState: String
+	"""
+	Filter for actions that happened before this action state, inclusive
+	"""
+	endActionState: String
+}
+
+"""
+Actions of one block (`input` argument), or one action field element
+(`query` argument)
+"""
+type ActionOutput {
+	"""
+	Block of the actions. Only with the `input` argument
+	"""
+	blockInfo: ArchiveBlockInfo
+	"""
+	Always null, as in the archive-node-api. Each element of `actionData`
+	holds its `transactionInfo`
+	"""
+	transactionInfo: TransactionInfo
+	"""
+	Actions of the account in the block. Only with the `input` argument
+	"""
+	actionData: [ActionData]
+	"""
+	The account's action states after the block. With the `query`
+	argument, the five states are null
+	"""
+	actionState: ActionStates!
+	"""
+	Value action data. Only with the `query` argument
+	"""
+	action: String
+	"""
+	Value action txn. Only with the `query` argument
+	"""
+	txn: TxnInfo
+	"""
+	Value action block. Only with the `query` argument
+	"""
+	block: BlockInfo
+}
+
+"""
+The five action states of the account after the block, as decimal text
+"""
+type ActionStates {
+	actionStateOne: String
+	actionStateTwo: String
+	actionStateThree: String
+	actionStateFour: String
+	actionStateFive: String
 }
 
 input ActionsQueryInput {
@@ -163,6 +240,34 @@ input ActionsQueryInput {
 enum ActionsSortByInput {
 	BLOCK_HEIGHT_DESC
 	BLOCK_HEIGHT_ASC
+}
+
+"""
+Block of an archive-node-api compatible `events` or `actions` answer. The
+archive-node-api names this type `BlockInfo`
+"""
+type ArchiveBlockInfo {
+	height: Int!
+	stateHash: String!
+	parentHash: String!
+	"""
+	Staged ledger hash of the block
+	"""
+	ledgerHash: String!
+	"""
+	`canonical` (final: k blocks or more below the best tip) or `pending`
+	"""
+	chainStatus: String!
+	"""
+	Block time in milliseconds since the Unix epoch
+	"""
+	timestamp: String!
+	globalSlotSinceHardfork: Int!
+	globalSlotSinceGenesis: Int!
+	"""
+	Best tip height minus the height of this block
+	"""
+	distanceFromMaxBlockHeight: Int!
 }
 
 type Block {
@@ -633,6 +738,24 @@ enum BlockSortByInput {
 	GLOBALSLOT_DESC
 }
 
+"""
+Filter for the consensus status of the block
+"""
+enum BlockStatusFilter {
+	"""
+	All blocks
+	"""
+	ALL
+	"""
+	Only pending blocks
+	"""
+	PENDING
+	"""
+	Only canonical (finalized) blocks
+	"""
+	CANONICAL
+}
+
 type BlockchainState {
 	"""
 	Value utc_date as numeric string
@@ -743,21 +866,66 @@ type DelegationPoint {
 }
 
 """
-Value event
+One event of an account update
 """
-type Event {
+type EventData {
 	"""
-	Value event data
+	Synthetic id of the account update. Unique in one block. Not the row
+	id of an archive database
 	"""
-	event: String!
+	accountUpdateId: String!
+	transactionInfo: TransactionInfo
 	"""
-	Value event txn
+	Field elements of the event, as decimal text
 	"""
-	txn: TxnInfo!
+	data: [String]!
+}
+
+"""
+Filter events from a specific account (archive-node-api compatible)
+
+The server limits the block range to 10,000 blocks. With no `from` and
+no `to`, the answer covers the last 10,000 blocks.
+"""
+input EventFilterOptionsInput {
+	address: String!
+	tokenId: String
+	status: BlockStatusFilter
 	"""
-	Value event block
+	Mina block height to filter events to, exclusive
 	"""
-	block: BlockInfo!
+	to: Int
+	"""
+	Mina block height to filter events from, inclusive
+	"""
+	from: Int
+}
+
+"""
+Events of one block (`input` argument), or one event field element
+(`query` argument)
+"""
+type EventOutput {
+	"""
+	Block of the events. Only with the `input` argument
+	"""
+	blockInfo: ArchiveBlockInfo
+	"""
+	Events of the account in the block. Only with the `input` argument
+	"""
+	eventData: [EventData]
+	"""
+	Value event data. Only with the `query` argument
+	"""
+	event: String
+	"""
+	Value event txn. Only with the `query` argument
+	"""
+	txn: TxnInfo
+	"""
+	Value event block. Only with the `query` argument
+	"""
+	block: BlockInfo
 }
 
 input EventsQueryInput {
@@ -980,14 +1148,32 @@ type Root {
 	disagree with the list.
 	"""
 	blocksCount(query: BlockQueryInput, sortBy: BlockSortByInput): Int!
-	actions(query: ActionsQueryInput!, sortBy: ActionsSortByInput, limit: Int! = 100, offset: Int! = 0): [Action!]
+	"""
+	Actions of a zkApp account.
+	
+	Give exactly one of `input` and `query`. `input` gives the
+	archive-node-api answer: one row for each block, with `blockInfo`,
+	`actionData` and `actionState`. `query` gives one row for each action
+	field element, with `action`, `txn` and `block`; `sortBy`, `limit` and
+	`offset` apply only to `query`.
+	"""
+	actions(input: ActionFilterOptionsInput, query: ActionsQueryInput, sortBy: ActionsSortByInput, limit: Int! = 100, offset: Int! = 0): [ActionOutput]
 	"""
 	Total actions matching `query` -- the count companion to `actions`. Applies
 	the same `matches` filter over the same iterator, without building each
 	`Action` (which does per-action block/command lookups), so it stays cheap.
 	"""
 	actionsCount(query: ActionsQueryInput!): Int!
-	events(query: EventsQueryInput!, sortBy: EventsSortByInput, limit: Int! = 100, offset: Int! = 0): [Event!]
+	"""
+	Events of a zkApp account.
+	
+	Give exactly one of `input` and `query`. `input` gives the
+	archive-node-api answer: one row for each block, with `blockInfo` and
+	`eventData`. `query` gives one row for each event field element, with
+	`event`, `txn` and `block`; `sortBy`, `limit` and `offset` apply only
+	to `query`.
+	"""
+	events(input: EventFilterOptionsInput, query: EventsQueryInput, sortBy: EventsSortByInput, limit: Int! = 100, offset: Int! = 0): [EventOutput]
 	"""
 	Total events matching `query` -- the count companion to `events`, for a
 	gateway to compute total pages. Applies the same `matches` filter over the
@@ -1922,6 +2108,32 @@ input TransactionFromAccountQueryInput {
 	and: [TransactionFromAccountQueryInput!]
 	or: [TransactionFromAccountQueryInput!]
 	token: Int
+}
+
+"""
+zkApp command of an event or an action
+"""
+type TransactionInfo {
+	status: String!
+	hash: String!
+	"""
+	Base58check memo
+	"""
+	memo: String!
+	"""
+	Authorization kind of the account update: `Proof`, `Signature` or
+	`None_given`
+	"""
+	authorizationKind: String!
+	"""
+	Position of the command in the transactions of the block
+	"""
+	sequenceNumber: Int!
+	"""
+	Synthetic ids of the account updates of the command, in depth-first
+	order. Unique in one block. Not the row ids of an archive database
+	"""
+	zkappAccountUpdateIds: [Int]!
 }
 
 input TransactionQueryInput {

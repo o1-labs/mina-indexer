@@ -58,6 +58,16 @@ fn network_state(db: &IndexerStore) -> anyhow::Result<NetworkState> {
     })
 }
 
+/// The highest final block and the best tip: `(canonical, pending)`
+pub(crate) fn max_block_heights(db: &IndexerStore) -> anyhow::Result<(u32, u32)> {
+    let heights = network_state(db)?.max_block_height;
+
+    Ok((
+        heights.canonical_max_block_height,
+        heights.pending_max_block_height,
+    ))
+}
+
 impl MaxBlockHeightInfo {
     /// Heights for the best tip `pending` of a network that starts at `genesis`
     fn new(pending: u32, genesis: u32) -> Self {

@@ -9,6 +9,7 @@ mod txn;
 
 pub mod accounts;
 pub mod actions;
+pub mod archive_compat;
 pub mod blocks;
 pub mod charts;
 pub mod events;
