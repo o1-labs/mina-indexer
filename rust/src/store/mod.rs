@@ -638,6 +638,17 @@ impl IndexerStore {
         self.sum_cf_property(speedb::properties::TOTAL_SST_FILES_SIZE)
     }
 
+    /// Number of live SST files, over all column families and levels. speedb
+    /// keeps every SST file open (default `max_open_files = -1`), so this is
+    /// most of the process's open file descriptors.
+    pub fn num_sst_files(&self) -> u64 {
+        // the default `num_levels`
+        const NUM_LEVELS: usize = 7;
+        (0..NUM_LEVELS)
+            .map(|level| self.sum_cf_property(&speedb::properties::num_files_at_level(level)))
+            .sum()
+    }
+
     /// Names of all column families of the store, `default` included
     fn cf_names() -> impl Iterator<Item = &'static str> {
         std::iter::once(speedb::DEFAULT_COLUMN_FAMILY_NAME)
@@ -741,6 +752,7 @@ mod property_tests {
         let (size_a, size_b) = (store.cf_property(a, prop), store.cf_property(b, prop));
         assert!(size_a > 0 && size_b > 0);
         assert_eq!(store.total_sst_files_size(), default_only + size_a + size_b);
+        assert!(store.num_sst_files() >= 2);
         assert!(store.estimate_num_keys() >= 2000);
         assert!(store.estimate_live_data_size() > 0);
         Ok(())
