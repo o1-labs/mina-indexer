@@ -25,6 +25,12 @@ pub trait CanonicityStore {
     /// Get the state hash of the canonical block at the given height
     fn get_canonical_hash_at_height(&self, height: u32) -> anyhow::Result<Option<StateHash>>;
 
+    /// Get the lowest height that has a canonical block: the root of the
+    /// canonical chain in this store. This is 1 for a chain indexed from its
+    /// original genesis block, and the fork genesis height for a network rooted
+    /// at a hard fork (the store holds no blocks below it).
+    fn get_canonical_root_height(&self) -> anyhow::Result<Option<u32>>;
+
     /// Get the state hash of the canonical block at the given global slot
     fn get_canonical_hash_at_slot(&self, global_slot: u32) -> anyhow::Result<Option<StateHash>>;
 

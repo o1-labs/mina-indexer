@@ -630,6 +630,7 @@ struct IntegrityReport {
     store_version: String,
     best_tip_height: Option<u32>,
     best_tip_hash: Option<String>,
+    canonical_root_height: Option<u32>,
     canonical_blocks_checked: u32,
     problems: Vec<String>,
 }
@@ -647,6 +648,12 @@ impl std::fmt::Display for IntegrityReport {
         if let Some(h) = &self.best_tip_hash {
             writeln!(f, "  best tip hash:            {h}")?;
         }
+        writeln!(
+            f,
+            "  canonical root height:    {}",
+            self.canonical_root_height
+                .map_or_else(|| "<none>".to_string(), |h| h.to_string())
+        )?;
         writeln!(
             f,
             "  canonical blocks checked: {}",
@@ -668,8 +675,10 @@ impl std::fmt::Display for IntegrityReport {
     }
 }
 
-/// Read-only integrity scan: store schema version, best-tip presence, and a walk
-/// of the canonical chain (heights `1..=best`) checking contiguity, that each
+/// Read-only integrity scan: store schema version, best-tip presence, and a
+/// walk of the canonical chain (heights `root..=best`, where `root` is the
+/// lowest canonical height in the store: 1, or the fork genesis height for a
+/// network rooted at a hard fork) checking contiguity, that each
 /// canonical block resolves in the store, and that each block's parent hash is
 /// its canonical predecessor. (Ledger-hash recomputation is a future
 /// enhancement — this catches the common silent-corruption modes: schema drift,
@@ -699,10 +708,14 @@ fn verify_database_integrity(db: &IndexerStore) -> anyhow::Result<IntegrityRepor
 
     // 3) canonical chain: contiguity + block presence + parent linkage
     let mut canonical_blocks_checked = 0u32;
-    if let Some(best_height) = best_tip_height {
+    let canonical_root_height = db.get_canonical_root_height()?;
+    if best_tip.is_some() && canonical_root_height.is_none() {
+        problems.push("no canonical block in the store".to_string());
+    }
+    if let (Some(root_height), Some(best_height)) = (canonical_root_height, best_tip_height) {
         let mut prev_hash: Option<StateHash> = None;
         let mut resumed_after_gap = false;
-        for height in 1..=best_height {
+        for height in root_height..=best_height {
             match db.get_canonical_hash_at_height(height)? {
                 Some(hash) => {
                     if resumed_after_gap {
@@ -742,6 +755,7 @@ fn verify_database_integrity(db: &IndexerStore) -> anyhow::Result<IntegrityRepor
         store_version: version.to_string(),
         best_tip_height,
         best_tip_hash,
+        canonical_root_height,
         canonical_blocks_checked,
         problems,
     })
@@ -833,6 +847,11 @@ mod pid_file_tests {
 #[cfg(test)]
 mod verify_integrity_tests {
     use super::{verify_database_integrity, IndexerStore};
+    use mina_indexer::{
+        block::{genesis::GenesisBlock, store::BlockStore},
+        canonicity::store::CanonicityStore,
+        constants::DEVNET_GENESIS_BLOCKCHAIN_LENGTH,
+    };
 
     #[test]
     fn clean_but_empty_database_is_flagged() {
@@ -859,6 +878,36 @@ mod verify_integrity_tests {
             !report.problems.iter().any(|p| p.contains("schema version")),
             "freshly-created store version should match the binary"
         );
+    }
+
+    #[test]
+    fn store_rooted_at_a_fork_genesis_is_ok() {
+        // devnet is rooted at its fork genesis block (height 545434): the store
+        // has no canonical block below it, and that must not count as a hole.
+        let dir = tempfile::tempdir().unwrap();
+        let db = IndexerStore::new(dir.path(), true).unwrap();
+        let GenesisBlock(genesis, bytes) = GenesisBlock::new_devnet().unwrap();
+
+        db.add_block(&genesis, bytes).unwrap();
+        db.add_canonical_block(
+            genesis.blockchain_length(),
+            genesis.global_slot_since_genesis(),
+            &genesis.state_hash(),
+            &genesis.state_hash(),
+            Some(&genesis.previous_state_hash()),
+        )
+        .unwrap();
+        db.set_best_block(&genesis.state_hash()).unwrap();
+
+        let report = verify_database_integrity(&db).unwrap();
+
+        assert!(report.ok, "unexpected problems: {:?}", report.problems);
+        assert_eq!(
+            report.canonical_root_height,
+            Some(DEVNET_GENESIS_BLOCKCHAIN_LENGTH)
+        );
+        assert_eq!(report.best_tip_height, report.canonical_root_height);
+        assert_eq!(report.canonical_blocks_checked, 1);
     }
 }
 
