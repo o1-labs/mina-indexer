@@ -15,6 +15,7 @@ mod socket;
 mod state;
 mod store;
 mod usernames;
+mod web;
 mod zkapps;
 
 //////////////////

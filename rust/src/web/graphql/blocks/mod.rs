@@ -2,7 +2,10 @@
 
 pub mod block;
 
-use super::{date_time::DateTime, db, get_block_canonicity, millis_to_iso_date_string, pk::PK};
+use super::{
+    date_time::DateTime, db, get_block_canonicity, millis_to_iso_date_string, pk::PK, rows::Rows,
+    scan_time_limit,
+};
 use crate::{
     base::{public_key::PublicKey, state_hash::StateHash},
     block::{precomputed::PrecomputedBlock, store::BlockStore},
@@ -127,13 +130,17 @@ impl BlocksQueryRoot {
             sort_by.unwrap_or(BlockSortByInput::BlockHeightDesc),
             limit,
             offset,
+            Rows::list(scan_time_limit(ctx)),
         )
+        .map(Rows::into_vec)
     }
 
     /// Total blocks matching `query` -- the count companion to `blocks`, for a
     /// gateway to compute total pages. Runs the same dispatch (same filters),
-    /// uncapped and unpaged, and counts the result so the count can never
-    /// disagree with the list.
+    /// uncapped and unpaged, and counts the rows without keeping them, so the
+    /// count can never disagree with the list. A count with no filter is read
+    /// from the store's block counter. A scan that runs past the execution
+    /// timeout stops with an error.
     #[graphql(cache_control(max_age = 3600))]
     async fn blocks_count(
         &self,
@@ -141,12 +148,19 @@ impl BlocksQueryRoot {
         query: Option<BlockQueryInput>,
         sort_by: Option<BlockSortByInput>,
     ) -> Result<u32> {
+        let db = db(ctx);
+        if query.is_none() {
+            // every block, on any chain: the store counts them as it adds them
+            return Ok(db.get_block_production_total_count()?);
+        }
+
         let all = blocks_dispatch(
-            db(ctx),
+            db,
             query,
             sort_by.unwrap_or(BlockSortByInput::BlockHeightDesc),
             usize::MAX,
             0,
+            Rows::count(scan_time_limit(ctx)),
         )?;
         Ok(all.len() as u32)
     }
@@ -156,7 +170,8 @@ impl BlocksQueryRoot {
 /// query paths (unique-producers, state-hash, block-height, global-slot,
 /// creator, coinbase-receiver, height/slot-sorted, general) by the query shape,
 /// so the list and count always apply the same filters. `limit` and `offset`
-/// page the result (the count passes `usize::MAX` / `0`).
+/// page the result (the count passes `usize::MAX` / `0`). The rows are collected
+/// into `blocks`: a list keeps them, a count only counts them.
 #[allow(clippy::too_many_lines)]
 fn blocks_dispatch(
     db: &Arc<IndexerStore>,
@@ -164,7 +179,8 @@ fn blocks_dispatch(
     sort_by: BlockSortByInput,
     limit: usize,
     offset: usize,
-) -> Result<Vec<Block>> {
+    mut blocks: Rows<Block>,
+) -> Result<Rows<Block>> {
     use speedb::{Direction::*, IteratorMode::*};
     use BlockSortByInput::*;
 
@@ -174,10 +190,13 @@ fn blocks_dispatch(
         .and_then(|q| q.unique_block_producers_last_n_blocks)
     {
         return match unique_block_producers_last_n_blocks(db, num_blocks) {
-            Ok(num_unique_block_producers_last_n_blocks) => Ok(vec![Block {
-                num_unique_block_producers_last_n_blocks,
-                ..Default::default()
-            }]),
+            Ok(num_unique_block_producers_last_n_blocks) => {
+                blocks.push(Block {
+                    num_unique_block_producers_last_n_blocks,
+                    ..Default::default()
+                });
+                Ok(blocks)
+            }
             Err(e) => Err(async_graphql::Error::new(e.to_string())),
         };
     }
@@ -193,7 +212,6 @@ fn blocks_dispatch(
         .map(Into::into);
 
     let counts = get_counts(db, epoch, genesis_state_hash.as_ref())?;
-    let mut blocks = Vec::new();
 
     // state hash query
     if let Some(state_hash) = query.as_ref().and_then(|q| q.state_hash.as_ref()) {
@@ -209,10 +227,12 @@ fn blocks_dispatch(
         };
 
         let block = db.get_block(&state_hash)?;
-        return Ok(block
-            .iter()
-            .filter_map(|(b, _)| precomputed_matches_query(db, &query, b, counts))
-            .collect());
+        blocks.extend(
+            block
+                .iter()
+                .filter_map(|(b, _)| precomputed_matches_query(db, &query, b, counts)),
+        );
+        return Ok(blocks);
     }
 
     // block height query
@@ -296,6 +316,8 @@ fn blocks_dispatch(
 
         let mut skipped = 0;
         for (key, _) in iter.flatten() {
+            blocks.check_deadline()?;
+
             if key[..PublicKey::LEN] != *coinbase_receiver.0.as_bytes() {
                 break;
             }
@@ -370,6 +392,8 @@ fn blocks_dispatch(
 
         let mut skipped = 0;
         for (key, _) in iter.flatten() {
+            blocks.check_deadline()?;
+
             if key[..PublicKey::LEN] != *creator.0.as_bytes() {
                 break;
             }
@@ -441,6 +465,8 @@ fn blocks_dispatch(
 
         let mut skipped = 0;
         for (key, _) in db.blocks_height_iterator(mode).flatten() {
+            blocks.check_deadline()?;
+
             let height = block_u32_prefix_from_key(&key)?;
 
             // out of bounds
@@ -472,7 +498,7 @@ fn blocks_dispatch(
             }
         }
 
-        reorder(db, &mut blocks, sort_by);
+        reorder(db, blocks.as_mut_slice(), sort_by);
         return Ok(blocks);
     }
 
@@ -523,6 +549,8 @@ fn blocks_dispatch(
 
         let mut skipped = 0;
         for (key, _) in db.blocks_global_slot_iterator(mode).flatten() {
+            blocks.check_deadline()?;
+
             let slot = block_u32_prefix_from_key(&key)?;
 
             // out of bounds
@@ -554,7 +582,7 @@ fn blocks_dispatch(
             }
         }
 
-        reorder(db, &mut blocks, sort_by);
+        reorder(db, blocks.as_mut_slice(), sort_by);
         return Ok(blocks);
     }
 
@@ -570,6 +598,8 @@ fn blocks_dispatch(
 
     let mut skipped = 0;
     for (key, _) in iter.flatten() {
+        blocks.check_deadline()?;
+
         // avoid deserializing PCB if possible
         let state_hash = state_hash_suffix(&key)?;
         if let Some(query_canonicity) = query.as_ref().and_then(|q| q.canonical.or(q.in_best_chain))

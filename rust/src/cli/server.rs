@@ -29,7 +29,8 @@ pub struct ServerArgs {
     pub graphql_max_complexity: usize,
 
     /// Max wall-clock seconds a single GraphQL query may run before it's aborted
-    /// (DoS guard against slow-but-valid queries; `0` disables).
+    /// (DoS guard against slow-but-valid queries; `0` disables). The scans of
+    /// the list and count queries stop at this limit with an error.
     #[arg(long, env = "MINA_GRAPHQL_TIMEOUT_SECS", default_value_t = DEFAULT_GRAPHQL_TIMEOUT_SECS)]
     pub graphql_timeout_secs: u64,
 

@@ -37,10 +37,26 @@ no separate count — its total is the ledger size.)
   building the per-row response object where possible (it only needs the stored
   record + the filter).
 - Multi-branch resolvers (`internalCommands`, `snarks`, `transactions`, `blocks`)
-  route through a single shared `xxx_dispatch(db, query, sort_by, limit, offset)`.
+  route through a single shared `xxx_dispatch(db, query, sort_by, limit, offset, rows)`.
   The list calls it capped + paged; the count calls the **same** dispatch
-  uncapped/unpaged and returns the length. Same code path ⇒ the page and its
-  total can never disagree for a given database state.
+  uncapped/unpaged and counts the rows without keeping them. Same code path ⇒ the
+  page and its total can never disagree for a given database state.
+
+## What a count costs
+
+For `blocksCount`, `transactionsCount`, `snarksCount` and `internalCommandsCount`:
+
+- **No `query`**: the count is read from a counter that the store updates as it adds
+  blocks. It does not depend on the size of the chain.
+- **With a `query`**: the count scans the same index as the list and reads every row
+  that the filter does not rule out from the key alone. On a long chain a broad
+  filter (for example `canonical: true` alone) reads most of the chain.
+
+A scan, of a list or of a count, stops at the execution timeout
+(`--graphql-timeout-secs`, default 30 s) with the error
+`query exceeded the 30s execution timeout: narrow the query`. Narrow the filter (a
+height range, a creator, a recipient) to get an answer. A gateway that shows total
+pages should use the count with no `query` where it can, and cache the others.
 
 ## Semantics over a moving chain tip
 
