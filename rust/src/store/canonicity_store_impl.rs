@@ -119,6 +119,18 @@ impl CanonicityStore for IndexerStore {
             .and_then(|bytes| StateHash::from_bytes(&bytes).ok()))
     }
 
+    fn get_canonical_root_height(&self) -> anyhow::Result<Option<u32>> {
+        trace!("Getting canonical root height");
+        // keys are big-endian heights, so the first key is the lowest height
+        Ok(self
+            .database
+            .iterator_cf(self.canonicity_length_cf(), speedb::IteratorMode::Start)
+            .next()
+            .transpose()?
+            .and_then(|(key, _)| key.as_ref().try_into().ok())
+            .map(u32::from_be_bytes))
+    }
+
     fn get_canonical_hash_at_slot(&self, global_slot: u32) -> anyhow::Result<Option<StateHash>> {
         trace!("Getting canonical state hash at slot {global_slot}");
         Ok(self

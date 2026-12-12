@@ -137,7 +137,8 @@ the client query commands (`mina-indexer <query> …` against the running socket
 
 `database verify-integrity --database-dir <DIR>` opens the store **read-only** (safe to run
 against a live indexer) and reports silent corruption: a schema-version mismatch, a missing
-best tip, and — by walking the canonical chain — any holes, canonical blocks missing from the
+best tip, and — by walking the canonical chain from the store's root (the fork genesis block
+on devnet and mainnet) to the best tip — any holes, canonical blocks missing from the
 store, or broken parent linkage. It prints a summary (add `--json` for machine output) and
 **exits non-zero** if any problem is found, so it drops into a cron/healthcheck:
 
