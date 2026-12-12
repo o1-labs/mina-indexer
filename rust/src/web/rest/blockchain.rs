@@ -382,6 +382,16 @@ static READY_MAX_LAG_SECS: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|
         .unwrap_or(600)
 });
 
+/// The `status` of the `/readyz` body. A stale tip comes first: `degraded` is
+/// the status of an indexer that is at the tip and skipped a block.
+fn readiness_status(ready: bool, degraded: bool) -> &'static str {
+    match (ready, degraded) {
+        (false, _) => "catching_up",
+        (true, true) => "degraded",
+        (true, false) => "ready",
+    }
+}
+
 /// Kubernetes **liveness** probe: 200 while the process is up and the store
 /// answers. Deliberately independent of sync state -- a catching-up indexer is
 /// alive and must not be restarted.
@@ -398,6 +408,9 @@ pub async fn get_healthz(store: Data<Arc<IndexerStore>>) -> HttpResponse {
 /// `MINA_READY_MAX_LAG_SECS` of now), else 503 -- so a bootstrapping or
 /// behind-the-tip indexer is pulled from the Service/load balancer and does not
 /// serve stale data. Clients can gate on this before trusting query results.
+///
+/// The body also reports the blocks this process failed to apply and skipped
+/// (`degraded`, `skipped_blocks`). They do not change the status code.
 #[get("/readyz")]
 pub async fn get_readyz(store: Data<Arc<IndexerStore>>) -> HttpResponse {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -412,9 +425,18 @@ pub async fn get_readyz(store: Data<Arc<IndexerStore>>) -> HttpResponse {
             let max_lag = *READY_MAX_LAG_SECS;
             let ready = tip_age_seconds <= max_lag;
 
+            // a skipped block does not change the status code: the indexer
+            // keeps serving, and a monitor reads `degraded`
+            let skipped = &store.as_ref().skipped_blocks;
+            let degraded = !skipped.is_empty();
+            let status = readiness_status(ready, degraded);
+
             let body = serde_json::json!({
-                "status": if ready { "ready" } else { "catching_up" },
+                "status": status,
                 "ready": ready,
+                "degraded": degraded,
+                "skipped_blocks": skipped.list(),
+                "skipped_blocks_unlisted": skipped.unlisted(),
                 "tip_height": best_tip.blockchain_length(),
                 "tip_age_seconds": tip_age_seconds,
                 "max_lag_seconds": max_lag,
@@ -435,8 +457,11 @@ pub async fn get_readyz(store: Data<Arc<IndexerStore>>) -> HttpResponse {
 
 #[cfg(test)]
 mod health_tests {
-    use super::{get_healthz, get_readyz};
-    use crate::store::IndexerStore;
+    use super::{get_healthz, get_readyz, readiness_status};
+    use crate::{
+        block::{genesis::GenesisBlock, store::BlockStore},
+        store::IndexerStore,
+    };
     use actix_web::{test, web::Data, App};
     use std::sync::Arc;
     use tempfile::TempDir;
@@ -467,6 +492,62 @@ mod health_tests {
             503,
             "readiness must be 503 with no best block"
         );
+    }
+
+    // `test` is `actix_web::test` in this module, so `#[test]` is its macro
+    #[core::prelude::v1::test]
+    fn a_stale_tip_comes_before_a_skipped_block_in_the_status() {
+        assert_eq!(readiness_status(true, false), "ready");
+        assert_eq!(readiness_status(true, true), "degraded");
+        assert_eq!(readiness_status(false, false), "catching_up");
+        assert_eq!(readiness_status(false, true), "catching_up");
+    }
+
+    // A block the indexer failed to apply shows in the `/readyz` body and does
+    // not change the status code: here the best tip is the devnet fork genesis
+    // block, which is old, so the code is 503 with and without a skipped block.
+    #[actix_web::test]
+    async fn readyz_reports_skipped_blocks() {
+        let dir = TempDir::new().unwrap();
+        let store = Arc::new(IndexerStore::new(dir.path(), true).unwrap());
+        let GenesisBlock(genesis, bytes) = GenesisBlock::new_devnet().unwrap();
+        store.add_block(&genesis, bytes).unwrap();
+        store.set_best_block(&genesis.state_hash()).unwrap();
+
+        let app = test::init_service(
+            App::new()
+                .app_data(Data::new(store.clone()))
+                .service(get_readyz),
+        )
+        .await;
+        let readyz = || test::TestRequest::get().uri("/readyz").to_request();
+
+        let res = test::call_service(&app, readyz()).await;
+        assert_eq!(res.status().as_u16(), 503);
+        let body: serde_json::Value = test::read_body_json(res).await;
+        assert_eq!(body["degraded"], false);
+        assert_eq!(body["skipped_blocks"], serde_json::json!([]));
+        assert_eq!(body["skipped_blocks_unlisted"], 0);
+
+        let skipped_hash = format!("3N{:a>50}", "");
+        let height = genesis.blockchain_length() + 1;
+        store.skipped_blocks.record(height, &skipped_hash.clone().into());
+        store.skipped_blocks.record(height, &skipped_hash.clone().into());
+
+        let res = test::call_service(&app, readyz()).await;
+        assert_eq!(res.status().as_u16(), 503);
+        let body: serde_json::Value = test::read_body_json(res).await;
+        assert_eq!(body["degraded"], true);
+        assert_eq!(
+            body["skipped_blocks"],
+            serde_json::json!([{ "height": height, "state_hash": skipped_hash, "attempts": 2 }])
+        );
+
+        // a later attempt applied the block
+        store.skipped_blocks.resolve(height, &skipped_hash.into());
+        let body: serde_json::Value =
+            test::read_body_json(test::call_service(&app, readyz()).await).await;
+        assert_eq!(body["degraded"], false);
     }
 }
 

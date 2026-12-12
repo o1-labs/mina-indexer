@@ -189,6 +189,45 @@ one that restarts forever during its first boot.
 `/healthz` is deliberately independent of sync state: an indexer that is catching up is
 alive, and restarting it only throws away the work it has done.
 
+### Skipped blocks
+
+The indexer does not stop at a block it cannot apply. It logs the error
+(`Error adding block` or `Error reconciling block`), counts it in
+`mina_indexer_blocks_ingest_failed_total`, skips the block and ingests the others. The
+`/readyz` body reports the skipped blocks:
+
+```json
+{
+  "status": "degraded",
+  "ready": true,
+  "degraded": true,
+  "skipped_blocks": [{ "height": 603120, "state_hash": "3N...", "attempts": 4 }],
+  "skipped_blocks_unlisted": 0
+}
+```
+
+- The status code does not change: a degraded indexer at the tip still answers 200 and
+  keeps serving. Monitor `degraded`, not only the code.
+- `attempts` grows while the indexer retries the block. A block that a later attempt
+  adds leaves the list.
+- The list holds at most 100 blocks. `skipped_blocks_unlisted` counts the failures
+  beyond that.
+- The list is in memory. After a restart it is empty until a block fails again.
+
+What a skipped block means depends on the block:
+
+- A canonical block that was not stored: its children cannot connect, the tip stops at
+  its height, and `/readyz` turns 503 (`catching_up`) once the tip is older than the lag
+  budget.
+- A block on a fork that lost: the canonical chain is not affected, and the block is
+  missing from the store.
+- A block that failed after it was stored: the data derived from it may be incomplete.
+  Treat the database as suspect: restore the last snapshot or checkpoint and let the
+  indexer catch up again.
+
+In each case report the block: it is a bug in the indexer. The snapshot publisher does
+not publish a database while `/readyz` reports `degraded`.
+
 ### The first boot is long — give it a startupProbe
 
 A fresh instance decompresses the baked genesis ledger (and restores a snapshot, if
