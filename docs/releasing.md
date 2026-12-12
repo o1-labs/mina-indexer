@@ -87,7 +87,10 @@ The rc passes only if all of these are true:
   ([o1-labs/devnet-integration-tests](https://github.com/o1-labs/devnet-integration-tests),
   `mina-indexer/parity/parity.py`, all targets, with `--compare-txhash`).
 - The ledger fidelity check is exact (`rake fidelity`, at least 100 blocks below the
-  tip).
+  tip). The `mina-indexer account check` workflow of
+  [o1-labs/devnet-integration-tests](https://github.com/o1-labs/devnet-integration-tests)
+  runs the same check against the devnet indexer every day and on manual dispatch,
+  with no blocks directory needed.
 
 If a check fails, fix it on `main`, change nothing else, and go back to step 2 with
 `rc.N+1`.
