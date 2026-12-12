@@ -15,7 +15,8 @@ Usage:
                           [--report FILE] [--verbose]
 
 Exit status: 0 if every account agrees, 1 if any account disagrees or is
-missing, 2 if the check could not run (no blocks, incomplete window).
+missing, 2 if the check could not run (no blocks, incomplete window, block
+source unreachable). An unreachable indexer is a failure, not a 2.
 
 With `--block-source` the blocks are downloaded first, so the check needs only
 a reachable indexer: the `--window` canonical blocks at and below the compared
@@ -240,7 +241,12 @@ def main():
     low_h = None
     if args.block_source:
         low_h = target_h - args.window + 1
-        n = fetch_blocks(args.block_source, args.network, low_h, tip_h, args.blocks_dir)
+        try:
+            n = fetch_blocks(args.block_source, args.network, low_h, tip_h, args.blocks_dir)
+        except OSError as e:
+            # the block source is a dependency of the check, not the service under test
+            print(f"could not fetch blocks from {args.block_source}: {e}", file=sys.stderr)
+            return 2
         print(f"fetched {n} block files for heights {low_h}..{tip_h} from {args.block_source}")
 
     hash_idx = build_hash_index(args.blocks_dir, args.network)
