@@ -33,27 +33,43 @@ is decided in order by:
 A new block triggers a reorg only when it (or the branch it extends) is *better*
 than the current best tip by this ordering — most commonly by being longer.
 
-## Finality zones (why some answers are provisional)
+## Finality (which answers can still change)
 
-Measured as depth below the best tip (`d = best_tip_height − block_height`), with
-the defaults **canonical threshold = 10** (`MAINNET_CANONICAL_THRESHOLD`,
-`--canonical-threshold`) and **k = 290**:
+Two things are easy to confuse:
 
-| Zone | Depth | Canonicity | Can a reorg change it? |
+- **`canonical`** (the block field and the `canonical` query filter) says that the
+  block is on the indexer's **current best chain**. It is `true` for every block of
+  that chain, the best tip included. On each best tip change the store unapplies the
+  blocks of the old branch and applies those of the new one, back to their common
+  ancestor, so a reorg flips the flag. It is not a finality signal.
+- A block is **final** when it has left the transition frontier: it is **k = 290**
+  blocks below the best tip. `networkState` gives that height:
+
+  ```graphql
+  { networkState { maxBlockHeight { canonicalMaxBlockHeight pendingMaxBlockHeight } } }
+  ```
+
+  `pendingMaxBlockHeight` is the best tip. `canonicalMaxBlockHeight` is the highest
+  final block: `best tip − 290`, and never below the network's genesis (or fork root)
+  block. The archive-node-api defines the two heights the same way.
+
+Measured as depth below the best tip (`d = pendingMaxBlockHeight − block height`):
+
+| Zone | Depth | `canonical` | Can a reorg change it? |
 |---|---|---|---|
-| **Pending** | `d < 10` | not yet `Canonical` | **Yes** — routinely. These are the tip and its most recent ancestors; a competing branch can still win. |
-| **Canonical (in-tree)** | `10 ≤ d < 290` | `Canonical` | In principle yes, but only a competing branch that deep could flip it — which does not happen in practice on mainnet. Treat as effectively final. |
-| **Committed** | `d ≥ 290` | `Canonical`, pruned to the store | **No** — beyond the witness tree; immutable. No reorg can reach here. |
+| **Frontier** | `d < 290` | `true` on the best chain (the tip included), `false` on a fork that lost | **Yes.** It is routine near the tip and less likely with each block of depth. |
+| **Final** | `d ≥ 290` | fixed | **No.** No reorg reaches below the transition frontier. |
 
-So a block becomes `Canonical` once it is **10 blocks deep**, and becomes
-*permanent* once it is **290 blocks deep**. The 10-deep mark mirrors Mina's own
-soft-finality convention; the 290-deep mark is the transition-frontier hard bound.
+`--canonical-threshold` (default 10, `MAINNET_CANONICAL_THRESHOLD`) is internal to the
+witness tree: for example, the tree is rooted that many blocks below the best tip after
+a restart. It does not change what the `canonical` field returns, and it is not a
+finality depth.
 
 ## What an operator observes during a reorg
 
-- The **canonicity of a recent block can flip** (`Canonical` ↔ `Pending`/orphaned)
-  until it is past the canonical threshold. A block's `canonical` field and any
-  canonical-chain query are *provisional* inside the pending zone.
+- The **`canonical` flag of a recent block can flip** between `true` and `false`: the
+  block was on the best chain and a competing branch won, or the reverse. This can
+  happen to any block above `canonicalMaxBlockHeight`.
 - `mina_indexer_dangling_branches` (Prometheus) is **> 0** while disconnected /
   competing branches exist in the tree; a persistently high value can mean missing
   parents rather than a benign reorg (see the alert in [`ops/observability/`](../ops/observability/README.md)).
@@ -63,18 +79,21 @@ soft-finality convention; the 290-deep mark is the transition-frontier hard boun
 
 ## Guidance for consumers (wallets / L2s / explorers)
 
-- **Treat blocks and transactions within the canonical threshold (10) as
-  non-final.** Do not report a recent transaction as settled until it is at least
-  10 blocks deep; for high-value flows, wait deeper.
-- Query a block's `canonical` flag rather than assuming inclusion is permanent.
-- The indexer never *rewrites* committed history (`d ≥ 290`), so anything you read
-  from that zone is stable across restarts and reorgs.
+- **Do not read `canonical: true` as "final".** The best tip has it too.
+- **For finality, compare heights.** A block or transaction is final when its block has
+  `canonical: true` and a height at or below `canonicalMaxBlockHeight`.
+- **For a faster, weaker confirmation, choose a depth.** Require `canonical: true` and
+  a height at or below `pendingMaxBlockHeight − N`, and read the flag again later:
+  until the block is final, a reorg can still flip it. How deep is deep enough is the
+  consumer's risk decision. The indexer does not make it.
+- The indexer never rewrites final history (`d ≥ 290`), so anything read from that zone
+  is stable across restarts and reorgs.
 
 ## Deep-reorg safety & testing
 
-- A reorg deeper than the canonical threshold is representable in the tree (up to
-  `k = 290`) but is not expected on mainnet; a reorg deeper than `k` is **not
-  representable** — those blocks are already committed. If upstream ever produced
+- A reorg of any depth inside the frontier (up to `k = 290`) is representable in
+  the tree, though a deep one is not expected on mainnet; a reorg deeper than `k` is
+  **not representable** — those blocks are already committed. If upstream ever produced
   such a fork, recovery is a re-index (see [`disaster-recovery.md`](disaster-recovery.md)),
   not an in-place rewrite.
 - The branch/best-tip machinery is exercised by the witness-tree suites under
