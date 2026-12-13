@@ -456,8 +456,10 @@ pub trait BlockStore {
     /// Get the total block production count
     fn get_block_production_total_count(&self) -> Result<u32>;
 
-    /// Get the total canoncial block production count,
-    /// i.e. length of the canonical chain
+    /// Get the total canonical block production count, i.e. the number of
+    /// blocks on the canonical chain in this store. This is not the best block
+    /// height for a network rooted at a hard fork: the count starts at the
+    /// fork genesis block (the store holds no blocks below it).
     fn get_block_production_canonical_total_count(&self) -> Result<u32>;
 
     /// Get the total supercharged block production count
