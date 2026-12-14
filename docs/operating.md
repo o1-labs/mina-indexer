@@ -183,7 +183,7 @@ one that restarts forever during its first boot.
 | Endpoint | 200 when | Use for |
 | --- | --- | --- |
 | `GET /healthz` | the process is up and the store answers | **liveness** (and startup) |
-| `GET /readyz` | the best tip is fresher than `MINA_READY_MAX_LAG_SECS` (default 600 s) | **readiness** |
+| `GET /readyz` | the best tip is fresher than `MINA_READY_MAX_LAG_SECS` (default 600 s) and the startup chain check is done | **readiness** |
 | `GET /health` | a best tip exists; body carries `synced`, `tip_height`, `tip_age_seconds` | humans, dashboards |
 
 `/healthz` is deliberately independent of sync state: an indexer that is catching up is
@@ -193,16 +193,25 @@ alive, and restarting it only throws away the work it has done.
 
 The indexer does not stop at a block it cannot apply. It logs the error
 (`Error adding block` or `Error reconciling block`), counts it in
-`mina_indexer_blocks_ingest_failed_total`, skips the block and ingests the others. The
-`/readyz` body reports the skipped blocks:
+`mina_indexer_blocks_ingest_failed_total`, skips the block and ingests the others. It
+also records the block in the database, and the `/readyz` body reports it:
 
 ```json
 {
   "status": "degraded",
   "ready": true,
   "degraded": true,
-  "skipped_blocks": [{ "height": 603120, "state_hash": "3N...", "attempts": 4 }],
-  "skipped_blocks_unlisted": 0
+  "chain_check": "done",
+  "skipped_blocks": [
+    {
+      "height": 603120,
+      "state_hash": "3N...",
+      "reason": "apply_failed",
+      "attempts": 4,
+      "detail": "the error of the last attempt"
+    }
+  ],
+  "skipped_blocks_total": 1
 }
 ```
 
@@ -210,20 +219,35 @@ The indexer does not stop at a block it cannot apply. It logs the error
   keeps serving. Monitor `degraded`, not only the code.
 - `attempts` grows while the indexer retries the block. A block that a later attempt
   adds leaves the list.
-- The list holds at most 100 blocks. `skipped_blocks_unlisted` counts the failures
-  beyond that.
-- The list is in memory. After a restart it is empty until a block fails again.
+- The list is kept in the database, so a restart does not clear it and nothing is
+  dropped from it. `/readyz` shows the 100 lowest blocks; `skipped_blocks_total` counts
+  them all.
+
+**The chain check.** Each time the server starts, before it applies any block, it walks
+the canonical chain from its lowest height to the best tip with point lookups. Each
+canonical block names its parent, so a hole is recorded by the hash of the block that
+is missing (`reason: "chain_check"`):
+
+- a run of heights with no canonical block: the parent of the canonical block above it;
+- a canonical block that the store does not hold;
+- a canonical block whose parent is not the canonical block below it.
+
+While the check runs, `/readyz` answers 503 with `status: "checking_chain"`. Each check
+replaces the holes the last one found, so a hole that is filled leaves the list at the
+next start. If the check stops with an error, `chain_check` is `failed` and `degraded`
+is true: the chain is not known to be whole.
 
 What a skipped block means depends on the block:
 
 - A canonical block that was not stored: its children cannot connect, the tip stops at
   its height, and `/readyz` turns 503 (`catching_up`) once the tip is older than the lag
-  budget.
+  budget. The indexer retries it on each reconcile pass, so a release that fixes the
+  bug applies it with no other step.
 - A block on a fork that lost: the canonical chain is not affected, and the block is
   missing from the store.
-- A block that failed after it was stored: the data derived from it may be incomplete.
-  Treat the database as suspect: restore the last snapshot or checkpoint and let the
-  indexer catch up again.
+- A block that failed after it was stored: nothing retries it, and the data derived from
+  it may be incomplete. Treat the database as suspect: restore the last snapshot or
+  checkpoint and let the indexer catch up again.
 
 In each case report the block: it is a bug in the indexer. The snapshot publisher does
 not publish a database while `/readyz` reports `degraded`.

@@ -303,6 +303,8 @@ impl IndexerConfiguration {
         let verify_block_exe = self.verify_block_exe.clone();
         let blocks_retention_length = self.blocks_retention_length;
 
+        check_canonical_chain(&store).await;
+
         // initialize witness tree & connect database
         let state = Arc::new(RwLock::new(self.initialize(&store).await.unwrap_or_else(
             |e| {
@@ -638,9 +640,9 @@ where
 }
 
 /// Keep the store's registry of skipped blocks current: a block that failed to
-/// apply is recorded, and a block that was added is forgotten (an earlier
-/// attempt may have failed). `Ok(false)` changes nothing: the block was not
-/// added, for example because a failed attempt already stored it, and that
+/// apply is recorded with its error, and a block that was added is removed (an
+/// earlier attempt may have failed). `Ok(false)` changes nothing: the block was
+/// not added, for example because a failed attempt already stored it, and that
 /// does not show that it was applied. `/readyz` reports the registry.
 fn note_block_apply(
     store: Option<&IndexerStore>,
@@ -648,13 +650,56 @@ fn note_block_apply(
     state_hash: &StateHash,
     res: &anyhow::Result<bool>,
 ) {
-    if let Some(store) = store {
-        match res {
-            Ok(true) => store.skipped_blocks.resolve(height, state_hash),
-            Ok(false) => {}
-            Err(_) => store.skipped_blocks.record(height, state_hash),
-        }
+    let Some(store) = store else {
+        return;
+    };
+
+    let noted = match res {
+        Ok(true) => store.resolve_skipped_block(height, state_hash),
+        Ok(false) => Ok(()),
+        Err(e) => store.record_skipped_block(height, state_hash, &format!("{e:#}")),
+    };
+    if let Err(e) = noted {
+        tracing::error!(height, state_hash = %state_hash, error = %e, "Error noting a skipped block");
     }
+}
+
+/// Walk the canonical chain for holes before the indexer applies any block,
+/// so that the walk does not race a reorg. `/readyz` is not ready while it
+/// runs. A hole is recorded as a skipped block, by the hash its child names.
+async fn check_canonical_chain(store: &Arc<IndexerStore>) {
+    use crate::store::skipped_blocks::ChainCheck;
+
+    store.skipped_blocks.set_chain_check(ChainCheck::Running);
+    let start = std::time::Instant::now();
+    let checked = {
+        let store = store.clone();
+        tokio::task::spawn_blocking(move || store.check_canonical_chain()).await
+    };
+
+    let chain_check = match checked {
+        Ok(Ok(())) if store.skipped_blocks.is_empty() => {
+            info!("Canonical chain check: no holes ({:?})", start.elapsed());
+            ChainCheck::Done
+        }
+        Ok(Ok(())) => {
+            error!(
+                "Canonical chain check: {} skipped block(s), see /readyz ({:?})",
+                store.skipped_blocks.len(),
+                start.elapsed()
+            );
+            ChainCheck::Done
+        }
+        Ok(Err(e)) => {
+            error!("Canonical chain check failed: {e:#}");
+            ChainCheck::Failed
+        }
+        Err(e) => {
+            error!("Canonical chain check failed: {e}");
+            ChainCheck::Failed
+        }
+    };
+    store.skipped_blocks.set_chain_check(chain_check);
 }
 
 /// Precomputed block & staking ledger event handler
@@ -1271,13 +1316,14 @@ mod tests {
         // a panic in the block pipeline reaches the callers as an `Err`
         note(catch_block_apply(|| panic!("boom in block_pipeline")));
         note(Err(anyhow::anyhow!("pipeline error")));
-        let skipped = store.skipped_blocks.list();
+        let skipped = store.skipped_blocks.list(usize::MAX);
         assert_eq!(skipped.len(), 1);
         assert_eq!((skipped[0].height, skipped[0].attempts), (7, 2));
+        assert_eq!(skipped[0].detail, "pipeline error");
 
         // not added: this does not show that the block was applied
         note(Ok(false));
-        assert_eq!(store.skipped_blocks.list().len(), 1);
+        assert_eq!(store.skipped_blocks.len(), 1);
 
         note(Ok(true));
         assert!(store.skipped_blocks.is_empty());

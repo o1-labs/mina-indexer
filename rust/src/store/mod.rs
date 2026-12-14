@@ -47,7 +47,8 @@ pub struct IndexerStore {
     pub database: Database,
     pub is_primary: bool,
 
-    /// Blocks this process failed to apply and skipped (in memory only)
+    /// Blocks the indexer skipped, loaded from the database when the store
+    /// opens (see [skipped_blocks])
     pub skipped_blocks: SkippedBlocks,
 }
 
@@ -355,6 +356,7 @@ impl IndexerStore {
             }
         }
 
+        primary.load_skipped_blocks()?;
         Ok(primary)
     }
 
@@ -416,6 +418,7 @@ impl IndexerStore {
             skipped_blocks: SkippedBlocks::default(),
         };
 
+        read_only.load_skipped_blocks()?;
         Ok(read_only)
     }
 }
