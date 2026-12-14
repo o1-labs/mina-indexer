@@ -1721,8 +1721,16 @@ impl BlockStore for IndexerStore {
     fn get_block_production_canonical_total_count(&self) -> Result<u32> {
         trace!("Getting total canonical block production count");
 
-        self.get_best_block_height()
-            .map(|res| res.unwrap_or_default())
+        // The canonical chain has one block per height, from its root up to the
+        // best block. The root is not at height 1 in a store rooted at a fork
+        // genesis block, so the best block height alone overstates the count.
+        let root_height = self.get_canonical_root_height()?;
+        let best_height = self.get_best_block_height()?;
+
+        Ok(match (root_height, best_height) {
+            (Some(root_height), Some(best_height)) => (best_height + 1).saturating_sub(root_height),
+            _ => 0,
+        })
     }
 
     fn get_block_production_supercharged_total_count(&self) -> Result<u32> {
@@ -1986,9 +1994,12 @@ fn display_direction(direction: Direction) -> String {
 mod tests {
     use crate::{
         block::{
+            genesis::GenesisBlock,
             precomputed::{PcbVersion, PrecomputedBlock},
             store::BlockStore,
         },
+        canonicity::store::CanonicityStore,
+        constants::DEVNET_GENESIS_BLOCKCHAIN_LENGTH,
         store::{IndexerStore, Result},
     };
     use std::{env, path::PathBuf};
@@ -2011,6 +2022,46 @@ mod tests {
         assert_eq!(
             store.get_block_total_currency(&pcb.state_hash())?.unwrap(),
             pcb.total_currency()
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn canonical_total_count_empty_store() -> Result<()> {
+        let store = create_indexer_store()?;
+
+        assert_eq!(store.get_block_production_canonical_total_count()?, 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn canonical_total_count_store_rooted_at_a_fork_genesis() -> Result<()> {
+        // devnet is rooted at its fork genesis block (height 545434): the store
+        // has no block below it, so the canonical chain is that one block and
+        // not as long as the block is high.
+        let store = create_indexer_store()?;
+        let GenesisBlock(genesis, bytes) = GenesisBlock::new_devnet()?;
+
+        store.add_block(&genesis, bytes)?;
+        store.add_canonical_block(
+            genesis.blockchain_length(),
+            genesis.global_slot_since_genesis(),
+            &genesis.state_hash(),
+            &genesis.state_hash(),
+            Some(&genesis.previous_state_hash()),
+        )?;
+        store.set_best_block(&genesis.state_hash())?;
+
+        assert_eq!(
+            store.get_best_block_height()?,
+            Some(DEVNET_GENESIS_BLOCKCHAIN_LENGTH)
+        );
+        assert_eq!(store.get_block_production_canonical_total_count()?, 1);
+        assert_eq!(
+            store.get_block_production_canonical_epoch_count(None, None)?,
+            1
         );
 
         Ok(())
