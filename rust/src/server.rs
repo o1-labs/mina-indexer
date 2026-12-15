@@ -303,6 +303,8 @@ impl IndexerConfiguration {
         let verify_block_exe = self.verify_block_exe.clone();
         let blocks_retention_length = self.blocks_retention_length;
 
+        check_canonical_chain(&store).await;
+
         // initialize witness tree & connect database
         let state = Arc::new(RwLock::new(self.initialize(&store).await.unwrap_or_else(
             |e| {
@@ -637,6 +639,69 @@ where
     }
 }
 
+/// Keep the store's registry of skipped blocks current: a block that failed to
+/// apply is recorded with its error, and a block that was added is removed (an
+/// earlier attempt may have failed). `Ok(false)` changes nothing: the block was
+/// not added, for example because a failed attempt already stored it, and that
+/// does not show that it was applied. `/readyz` reports the registry.
+fn note_block_apply(
+    store: Option<&IndexerStore>,
+    height: u32,
+    state_hash: &StateHash,
+    res: &anyhow::Result<bool>,
+) {
+    let Some(store) = store else {
+        return;
+    };
+
+    let noted = match res {
+        Ok(true) => store.resolve_skipped_block(height, state_hash),
+        Ok(false) => Ok(()),
+        Err(e) => store.record_skipped_block(height, state_hash, &format!("{e:#}")),
+    };
+    if let Err(e) = noted {
+        tracing::error!(height, state_hash = %state_hash, error = %e, "Error noting a skipped block");
+    }
+}
+
+/// Walk the canonical chain for holes before the indexer applies any block,
+/// so that the walk does not race a reorg. `/readyz` is not ready while it
+/// runs. A hole is recorded as a skipped block, by the hash its child names.
+async fn check_canonical_chain(store: &Arc<IndexerStore>) {
+    use crate::store::skipped_blocks::ChainCheck;
+
+    store.skipped_blocks.set_chain_check(ChainCheck::Running);
+    let start = std::time::Instant::now();
+    let checked = {
+        let store = store.clone();
+        tokio::task::spawn_blocking(move || store.check_canonical_chain()).await
+    };
+
+    let chain_check = match checked {
+        Ok(Ok(())) if store.skipped_blocks.is_empty() => {
+            info!("Canonical chain check: no holes ({:?})", start.elapsed());
+            ChainCheck::Done
+        }
+        Ok(Ok(())) => {
+            error!(
+                "Canonical chain check: {} skipped block(s), see /readyz ({:?})",
+                store.skipped_blocks.len(),
+                start.elapsed()
+            );
+            ChainCheck::Done
+        }
+        Ok(Err(e)) => {
+            error!("Canonical chain check failed: {e:#}");
+            ChainCheck::Failed
+        }
+        Err(e) => {
+            error!("Canonical chain check failed: {e}");
+            ChainCheck::Failed
+        }
+    };
+    store.skipped_blocks.set_chain_check(chain_check);
+}
+
 /// Precomputed block & staking ledger event handler
 async fn process_event(
     event: Event,
@@ -675,7 +740,9 @@ async fn process_event(
                         let apply_start = std::time::Instant::now();
 
                         let len = path.metadata()?.len();
-                        match apply_block_catching_panic(&mut state, &block, len) {
+                        let res = apply_block_catching_panic(&mut state, &block, len);
+                        note_block_apply(state.indexer_store.as_deref(), height, &state_hash, &res);
+                        match res {
                             Ok(is_added) => {
                                 if is_added {
                                     tracing::info!(
@@ -820,7 +887,9 @@ async fn reconcile_blocks_dir(
                 let height = block.blockchain_length();
                 let state_hash = block.state_hash();
                 let mut st = state.write().await;
-                match apply_block_catching_panic(&mut st, &block, len) {
+                let res = apply_block_catching_panic(&mut st, &block, len);
+                note_block_apply(st.indexer_store.as_deref(), height, &state_hash, &res);
+                match res {
                     Ok(true) => {
                         reconciled += 1;
                         tracing::info!(height, state_hash = %state_hash, "Reconciled on-disk block");
@@ -1234,8 +1303,34 @@ fn log_dirs_msg(blocks_dir: Option<&PathBuf>, staking_ledgers_dir: Option<&PathB
 
 #[cfg(test)]
 mod tests {
-    use super::{catch_block_apply, prunable_block_files};
+    use super::{catch_block_apply, note_block_apply, prunable_block_files};
     use std::{collections::HashSet, fs, path::PathBuf};
+
+    #[test]
+    fn a_failed_block_is_recorded_until_it_is_added() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::IndexerStore::new(dir.path(), true).unwrap();
+        let state_hash = format!("3N{:a>50}", "").into();
+        let note = |res: anyhow::Result<bool>| note_block_apply(Some(&store), 7, &state_hash, &res);
+
+        // a panic in the block pipeline reaches the callers as an `Err`
+        note(catch_block_apply(|| panic!("boom in block_pipeline")));
+        note(Err(anyhow::anyhow!("pipeline error")));
+        let skipped = store.skipped_blocks.list(usize::MAX);
+        assert_eq!(skipped.len(), 1);
+        assert_eq!((skipped[0].height, skipped[0].attempts), (7, 2));
+        assert_eq!(skipped[0].detail, "pipeline error");
+
+        // not added: this does not show that the block was applied
+        note(Ok(false));
+        assert_eq!(store.skipped_blocks.len(), 1);
+
+        note(Ok(true));
+        assert!(store.skipped_blocks.is_empty());
+
+        // no store: nothing to record
+        note_block_apply(None, 7, &state_hash, &Err(anyhow::anyhow!("pipeline error")));
+    }
 
     #[test]
     fn catch_block_apply_passes_through_ok_and_err() {

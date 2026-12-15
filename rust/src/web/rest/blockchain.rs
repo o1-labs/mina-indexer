@@ -7,6 +7,7 @@ use crate::{
     ledger::store::best::BestLedgerStore,
     snark_work::store::SnarkStore,
     store::{
+        skipped_blocks::{ChainCheck, MAX_LISTED_SKIPPED_BLOCKS},
         version::{IndexerStoreVersion, VersionStore},
         IndexerStore,
     },
@@ -382,6 +383,18 @@ static READY_MAX_LAG_SECS: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|
         .unwrap_or(600)
 });
 
+/// The `status` of the `/readyz` body. The startup chain check comes first,
+/// then a stale tip: `degraded` is the status of an indexer that is at the tip
+/// and skipped a block.
+fn readiness_status(checking_chain: bool, fresh: bool, degraded: bool) -> &'static str {
+    match (checking_chain, fresh, degraded) {
+        (true, _, _) => "checking_chain",
+        (false, false, _) => "catching_up",
+        (false, true, true) => "degraded",
+        (false, true, false) => "ready",
+    }
+}
+
 /// Kubernetes **liveness** probe: 200 while the process is up and the store
 /// answers. Deliberately independent of sync state -- a catching-up indexer is
 /// alive and must not be restarted.
@@ -398,6 +411,10 @@ pub async fn get_healthz(store: Data<Arc<IndexerStore>>) -> HttpResponse {
 /// `MINA_READY_MAX_LAG_SECS` of now), else 503 -- so a bootstrapping or
 /// behind-the-tip indexer is pulled from the Service/load balancer and does not
 /// serve stale data. Clients can gate on this before trusting query results.
+///
+/// It is also 503 while the startup chain check runs. The body reports the
+/// blocks the indexer skipped (`degraded`, `skipped_blocks`), which are kept
+/// in the database: they do not change the status code.
 #[get("/readyz")]
 pub async fn get_readyz(store: Data<Arc<IndexerStore>>) -> HttpResponse {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -410,11 +427,25 @@ pub async fn get_readyz(store: Data<Arc<IndexerStore>>) -> HttpResponse {
                 .unwrap_or_default();
             let tip_age_seconds = now_ms.saturating_sub(best_tip.timestamp()) / 1000;
             let max_lag = *READY_MAX_LAG_SECS;
-            let ready = tip_age_seconds <= max_lag;
+            let fresh = tip_age_seconds <= max_lag;
+
+            // a skipped block does not change the status code: the indexer
+            // keeps serving, and a monitor reads `degraded`. Until the chain
+            // check is done, it is not known whether the chain has holes.
+            let skipped = &store.as_ref().skipped_blocks;
+            let chain_check = skipped.chain_check();
+            let checking_chain = chain_check == ChainCheck::Running;
+            let degraded = !skipped.is_empty() || chain_check == ChainCheck::Failed;
+            let ready = fresh && !checking_chain;
+            let status = readiness_status(checking_chain, fresh, degraded);
 
             let body = serde_json::json!({
-                "status": if ready { "ready" } else { "catching_up" },
+                "status": status,
                 "ready": ready,
+                "degraded": degraded,
+                "chain_check": chain_check,
+                "skipped_blocks": skipped.list(MAX_LISTED_SKIPPED_BLOCKS),
+                "skipped_blocks_total": skipped.len(),
                 "tip_height": best_tip.blockchain_length(),
                 "tip_age_seconds": tip_age_seconds,
                 "max_lag_seconds": max_lag,
@@ -435,8 +466,11 @@ pub async fn get_readyz(store: Data<Arc<IndexerStore>>) -> HttpResponse {
 
 #[cfg(test)]
 mod health_tests {
-    use super::{get_healthz, get_readyz};
-    use crate::store::IndexerStore;
+    use super::{get_healthz, get_readyz, readiness_status};
+    use crate::{
+        block::{genesis::GenesisBlock, store::BlockStore},
+        store::{skipped_blocks::ChainCheck, IndexerStore},
+    };
     use actix_web::{test, web::Data, App};
     use std::sync::Arc;
     use tempfile::TempDir;
@@ -467,6 +501,88 @@ mod health_tests {
             503,
             "readiness must be 503 with no best block"
         );
+    }
+
+    // `test` is `actix_web::test` in this module, so `#[test]` is its macro
+    #[core::prelude::v1::test]
+    fn the_chain_check_then_a_stale_tip_come_before_a_skipped_block() {
+        assert_eq!(readiness_status(false, true, false), "ready");
+        assert_eq!(readiness_status(false, true, true), "degraded");
+        assert_eq!(readiness_status(false, false, false), "catching_up");
+        assert_eq!(readiness_status(false, false, true), "catching_up");
+        assert_eq!(readiness_status(true, true, false), "checking_chain");
+        assert_eq!(readiness_status(true, false, true), "checking_chain");
+    }
+
+    // A block the indexer failed to apply shows in the `/readyz` body and does
+    // not change the status code: here the best tip is the devnet fork genesis
+    // block, which is old, so the code is 503 with and without a skipped block.
+    #[actix_web::test]
+    async fn readyz_reports_skipped_blocks() {
+        let dir = TempDir::new().unwrap();
+        let store = Arc::new(IndexerStore::new(dir.path(), true).unwrap());
+        let GenesisBlock(genesis, bytes) = GenesisBlock::new_devnet().unwrap();
+        store.add_block(&genesis, bytes).unwrap();
+        store.set_best_block(&genesis.state_hash()).unwrap();
+
+        let app = test::init_service(
+            App::new()
+                .app_data(Data::new(store.clone()))
+                .service(get_readyz),
+        )
+        .await;
+        let readyz = || test::TestRequest::get().uri("/readyz").to_request();
+
+        let res = test::call_service(&app, readyz()).await;
+        assert_eq!(res.status().as_u16(), 503);
+        let body: serde_json::Value = test::read_body_json(res).await;
+        assert_eq!(body["degraded"], false);
+        assert_eq!(body["skipped_blocks"], serde_json::json!([]));
+        assert_eq!(body["skipped_blocks_total"], 0);
+        assert_eq!(body["chain_check"], "not_run");
+
+        let skipped_hash = format!("3N{:a>50}", "");
+        let height = genesis.blockchain_length() + 1;
+        let skip = || store.record_skipped_block(height, &skipped_hash.clone().into(), "boom");
+        skip().unwrap();
+        skip().unwrap();
+
+        let res = test::call_service(&app, readyz()).await;
+        assert_eq!(res.status().as_u16(), 503);
+        let body: serde_json::Value = test::read_body_json(res).await;
+        assert_eq!(body["degraded"], true);
+        assert_eq!(
+            body["skipped_blocks"],
+            serde_json::json!([{
+                "height": height,
+                "state_hash": skipped_hash,
+                "reason": "apply_failed",
+                "attempts": 2,
+                "detail": "boom"
+            }])
+        );
+
+        assert_eq!(body["skipped_blocks_total"], 1);
+
+        // a later attempt applied the block
+        store
+            .resolve_skipped_block(height, &skipped_hash.into())
+            .unwrap();
+        let body: serde_json::Value =
+            test::read_body_json(test::call_service(&app, readyz()).await).await;
+        assert_eq!(body["degraded"], false);
+
+        // while the chain check runs, the indexer is not ready
+        store.skipped_blocks.set_chain_check(ChainCheck::Running);
+        let body: serde_json::Value =
+            test::read_body_json(test::call_service(&app, readyz()).await).await;
+        assert_eq!((&body["status"], &body["ready"]), (&"checking_chain".into(), &false.into()));
+
+        // a check that stopped with an error leaves the chain unknown
+        store.skipped_blocks.set_chain_check(ChainCheck::Failed);
+        let body: serde_json::Value =
+            test::read_body_json(test::call_service(&app, readyz()).await).await;
+        assert_eq!((&body["degraded"], &body["chain_check"]), (&true.into(), &"failed".into()));
     }
 }
 

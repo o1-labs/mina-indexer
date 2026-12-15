@@ -30,7 +30,10 @@ curl -s http://localhost:8080/readyz        # 200 = tip is fresh; 503 = still ca
 curl -s http://localhost:8080/healthz       # 200 = process/store alive (liveness)
 ```
 
-`/readyz` returns `{ ready, status, tip_height, tip_age_seconds, max_lag_seconds }`.
+`/readyz` returns `{ ready, status, degraded, chain_check, skipped_blocks,
+skipped_blocks_total, tip_height, tip_age_seconds, max_lag_seconds }`. `degraded` is true
+when the indexer skipped a block: it failed to apply it, or the chain check at startup
+found it missing; see [Skipped blocks](operating.md#skipped-blocks).
 `/summary` gives the full chain summary (heights, supply, counts, `dbVersion`).
 
 ## 3. First GraphQL query

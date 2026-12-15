@@ -10,7 +10,9 @@
 #      <net>-latest.manifest.json. Continue only when it is older than
 #      MINA_SNAPSHOT_PUBLISH_INTERVAL_SECS (or absent), so a pod restart does
 #      not publish again.
-#   2. Wait for /readyz 200: publish only a database that is at the tip.
+#   2. Wait for /readyz 200: publish only a database that is at the tip. Do not
+#      publish while /readyz reports a skipped block (`degraded`): the database
+#      may lack that block, or hold data derived from a part of it.
 #   3. Take an online snapshot over the socket, check that its manifest belongs
 #      to this network's genesis, and upload to gs://<bucket>/<net>/:
 #        <net>-<height>-<hash>-store-<version>.tar  + .manifest.json
@@ -130,8 +132,10 @@ while true; do
   age="$(published_age)"
   if [ "$age" -lt "$INTERVAL" ]; then
     log "the published snapshot is ${age}s old; next check in ${CHECK}s"
-  elif [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${WEB_PORT}/readyz")" != "200" ]; then
+  elif ! readyz="$(curl -s -f "http://127.0.0.1:${WEB_PORT}/readyz")"; then
     log "the indexer is not ready (not at the tip); next check in ${CHECK}s"
+  elif printf '%s' "$readyz" | grep -q '"degraded":true'; then
+    log "the indexer skipped a block (see /readyz); not publishing; next check in ${CHECK}s"
   elif publish; then
     rm -rf "$STAGING"
   else
