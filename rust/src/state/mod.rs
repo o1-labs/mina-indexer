@@ -1019,9 +1019,45 @@ impl IndexerState {
 
             self.root_branch
                 .prune_transition_frontier(k, &best_tip_block);
+            self.prune_unreachable();
         }
 
         Ok(canonical_event)
+    }
+
+    /// Drops what the witness tree can no longer use once its root moved up,
+    /// so it stays bounded by its depth however long the indexer runs:
+    /// - dangling branches rooted at or below the root branch's root: their
+    ///   parent would be rejected as too low, so they can never join;
+    /// - the ledger diffs of blocks no longer in the tree, such as forks pruned
+    ///   with the root branch (the canonical diff pruning only visits blocks
+    ///   above the previous canonical root).
+    fn prune_unreachable(&mut self) {
+        let root_length = self.root_branch.root_block().blockchain_length;
+        let num_dangling = self.dangling_branches.len();
+        self.dangling_branches
+            .retain(|branch| branch.root_block().blockchain_length > root_length);
+
+        let in_tree: HashSet<&StateHash> = std::iter::once(&self.root_branch)
+            .chain(self.dangling_branches.iter())
+            .flat_map(|branch| {
+                let root = branch.branches.root_node_id().expect("branch has a root");
+                branch
+                    .branches
+                    .traverse_level_order(root)
+                    .expect("traverse branch")
+                    .map(|node| &node.data().state_hash)
+            })
+            .collect();
+        let num_diffs = self.diffs_map.len();
+        self.diffs_map
+            .retain(|state_hash, _| in_tree.contains(state_hash));
+
+        debug!(
+            "Pruned {} unjoinable dangling branches and {} ledger diffs outside the witness tree",
+            num_dangling - self.dangling_branches.len(),
+            num_diffs - self.diffs_map.len(),
+        );
     }
 
     /// The highest known canonical block
