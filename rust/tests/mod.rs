@@ -75,4 +75,6 @@ pub mod helpers {
             )
         }
     }
+
+    pub mod witness_tree;
 }

@@ -7,19 +7,10 @@
 //! - every dangling branch can still join the root branch, i.e. its root is
 //!   above the root branch's root (a block at or below it is rejected).
 
-use mina_indexer::{
-    base::{blockchain_length::BlockchainLength, state_hash::StateHash},
-    block::precomputed::{CurrencyEncoding, PcbVersion, PrecomputedBlock},
-    state::IndexerState,
-};
-use std::path::PathBuf;
+use crate::helpers::witness_tree::{hash, main_hash, SyntheticChain};
+use mina_indexer::base::state_hash::StateHash;
 
-/// Any V2 block will do: the tests only rewrite its hash, parent and length.
-const TEMPLATE: &str =
-    "./tests/data/devnet/devnet-546365-3NLP4wdhHVC6iPJPui2yZhL2BWbLMMqJNyBBVzYTpYvp7HP878Bd.json";
-
-/// Transition frontier length. At least the canonical threshold (10), so the
-/// canonical root stays in the tree when it is pruned.
+/// Transition frontier length
 const K: u32 = 20;
 
 /// Main chain blocks added on top of the root: enough for several prunes
@@ -29,119 +20,45 @@ const MAIN_BLOCKS: u32 = 1000;
 /// A side block is added every this many main blocks.
 const EVERY: u32 = 10;
 
-/// A 52-character state hash. Main chain hashes use the largest tag, so the
-/// main chain wins every tie with a side block of the same length.
-fn hash(tag: char, n: u32) -> StateHash {
-    format!("3N{tag}{n:049}").into()
-}
+/// The witness tree holds nothing it can no longer use
+fn assert_bounded(chain: &SyntheticChain) {
+    let state = &chain.state;
+    let root_length = state.root_branch.root_block().blockchain_length;
+    let tip_length = state.best_tip_block().blockchain_length;
 
-fn main_hash(length: u32) -> StateHash {
-    hash('M', length)
-}
+    assert_eq!(
+        tip_length,
+        chain.root_length + MAIN_BLOCKS,
+        "the main chain is the best chain"
+    );
 
-struct Chain {
-    template: PrecomputedBlock,
-    state: IndexerState,
-    root_length: u32,
-}
+    let stuck: Vec<u32> = state
+        .dangling_branches
+        .iter()
+        .map(|branch| branch.root_block().blockchain_length)
+        .filter(|length| *length <= root_length)
+        .collect();
+    assert!(
+        stuck.is_empty(),
+        "{} of {} dangling branches can never join the root branch (rooted at \
+         length {root_length}); their roots are at {stuck:?}",
+        stuck.len(),
+        state.dangling_branches.len(),
+    );
 
-impl Chain {
-    fn new() -> anyhow::Result<Self> {
-        let template = PrecomputedBlock::parse_file(
-            &PathBuf::from(TEMPLATE),
-            PcbVersion::V2(CurrencyEncoding::DecimalMina),
-        )?;
-        let root_length = template.blockchain_length();
-        let root = Self::make(&template, root_length, main_hash(root_length), hash('X', 0));
-        let state = IndexerState::new_testing(&root, 0, None, None, Some((K, 1, u32::MAX)), false)?;
-
-        Ok(Self {
-            template,
-            state,
-            root_length,
-        })
-    }
-
-    fn make(
-        template: &PrecomputedBlock,
-        length: u32,
-        state_hash: StateHash,
-        parent: StateHash,
-    ) -> PrecomputedBlock {
-        let mut block = template.clone();
-        match &mut block {
-            PrecomputedBlock::V2(v2) => {
-                v2.state_hash = state_hash;
-                v2.blockchain_length = BlockchainLength(length);
-                v2.protocol_state.previous_state_hash = parent;
-            }
-            PrecomputedBlock::V1(_) => unreachable!("the template is a V2 block"),
-        }
-        block
-    }
-
-    fn add(&mut self, length: u32, state_hash: StateHash, parent: StateHash) -> anyhow::Result<()> {
-        let block = Self::make(&self.template, length, state_hash, parent);
-        self.state.add_block_to_witness_tree(&block, true, true)?;
-        Ok(())
-    }
-
-    /// Adds the main chain block `n` above the root
-    fn add_main(&mut self, n: u32) -> anyhow::Result<u32> {
-        let length = self.root_length + n;
-        self.add(length, main_hash(length), main_hash(length - 1))?;
-        Ok(length)
-    }
-
-    fn in_tree(&self, state_hash: &StateHash) -> bool {
-        self.state.root_branch.node_id(state_hash).is_some()
-            || self
-                .state
-                .dangling_branches
-                .iter()
-                .any(|branch| branch.node_id(state_hash).is_some())
-    }
-
-    /// The witness tree holds nothing it can no longer use
-    fn assert_bounded(&self) {
-        let state = &self.state;
-        let root_length = state.root_branch.root_block().blockchain_length;
-        let tip_length = state.best_tip_block().blockchain_length;
-
-        assert_eq!(
-            tip_length,
-            self.root_length + MAIN_BLOCKS,
-            "the main chain is the best chain"
-        );
-
-        let stuck: Vec<u32> = state
-            .dangling_branches
-            .iter()
-            .map(|branch| branch.root_block().blockchain_length)
-            .filter(|length| *length <= root_length)
-            .collect();
-        assert!(
-            stuck.is_empty(),
-            "{} of {} dangling branches can never join the root branch (rooted at \
-             length {root_length}); their roots are at {stuck:?}",
-            stuck.len(),
-            state.dangling_branches.len(),
-        );
-
-        let orphaned = state
-            .diffs_map
-            .keys()
-            .filter(|state_hash| !self.in_tree(state_hash))
-            .count();
-        assert_eq!(
-            orphaned,
-            0,
-            "{orphaned} of {} ledger diffs belong to blocks no longer in the witness tree \
-             (root branch: {} blocks, root length {root_length}, tip length {tip_length})",
-            state.diffs_map.len(),
-            state.root_branch.len(),
-        );
-    }
+    let orphaned = state
+        .diffs_map
+        .keys()
+        .filter(|state_hash| !chain.in_tree(state_hash))
+        .count();
+    assert_eq!(
+        orphaned,
+        0,
+        "{orphaned} of {} ledger diffs belong to blocks no longer in the witness tree \
+         (root branch: {} blocks, root length {root_length}, tip length {tip_length})",
+        state.diffs_map.len(),
+        state.root_branch.len(),
+    );
 }
 
 /// A block whose parent never arrives starts a dangling branch. Once the root
@@ -149,7 +66,7 @@ impl Chain {
 /// too low, so the branch can never join and must be dropped with its diffs.
 #[test]
 fn dangling_branches_that_can_never_join_are_dropped() -> anyhow::Result<()> {
-    let mut chain = Chain::new()?;
+    let mut chain = SyntheticChain::new(K)?;
 
     for n in 1..=MAIN_BLOCKS {
         let length = chain.add_main(n)?;
@@ -159,7 +76,7 @@ fn dangling_branches_that_can_never_join_are_dropped() -> anyhow::Result<()> {
         }
     }
 
-    chain.assert_bounded();
+    assert_bounded(&chain);
     Ok(())
 }
 
@@ -168,7 +85,7 @@ fn dangling_branches_that_can_never_join_are_dropped() -> anyhow::Result<()> {
 /// below the canonical root, where the canonical diff pruning never looks.
 #[test]
 fn late_fork_blocks_do_not_keep_their_diffs() -> anyhow::Result<()> {
-    let mut chain = Chain::new()?;
+    let mut chain = SyntheticChain::new(K)?;
 
     for n in 1..=MAIN_BLOCKS {
         let length = chain.add_main(n)?;
@@ -180,7 +97,7 @@ fn late_fork_blocks_do_not_keep_their_diffs() -> anyhow::Result<()> {
         }
     }
 
-    chain.assert_bounded();
+    assert_bounded(&chain);
     Ok(())
 }
 
@@ -191,7 +108,7 @@ fn late_fork_blocks_do_not_keep_their_diffs() -> anyhow::Result<()> {
 #[test]
 fn abandoned_forks_do_not_keep_their_diffs() -> anyhow::Result<()> {
     const FORK_LENGTH: u32 = 30;
-    let mut chain = Chain::new()?;
+    let mut chain = SyntheticChain::new(K)?;
     let mut fork: Option<(u32, StateHash)> = None;
 
     for n in 1..=MAIN_BLOCKS {
@@ -212,6 +129,6 @@ fn abandoned_forks_do_not_keep_their_diffs() -> anyhow::Result<()> {
         }
     }
 
-    chain.assert_bounded();
+    assert_bounded(&chain);
     Ok(())
 }
