@@ -13,7 +13,7 @@ use mina_indexer::{
 use serde_json::{json, Value};
 use std::{path::PathBuf, time::Duration};
 
-type IndexerSchema = Schema<Root, EmptyMutation, EmptySubscription>;
+pub(super) type IndexerSchema = Schema<Root, EmptyMutation, EmptySubscription>;
 
 /// A list query and its count query. Each takes its filter in the `$query`
 /// variable and answers under the same alias, so one helper runs all four.
@@ -66,7 +66,7 @@ fn filters() -> [Value; 3] {
     ]
 }
 
-async fn schema() -> anyhow::Result<(tempfile::TempDir, IndexerSchema)> {
+pub(super) async fn schema() -> anyhow::Result<(tempfile::TempDir, IndexerSchema)> {
     let store_dir = setup_new_db_dir("graphql-counts")?;
     let mut state = hardfork_genesis_state(store_dir.path())?;
     let mut bp = BlockParser::new_testing(&PathBuf::from("./tests/data/hardfork"))?;
@@ -77,7 +77,7 @@ async fn schema() -> anyhow::Result<(tempfile::TempDir, IndexerSchema)> {
     Ok((store_dir, build_schema(store, 0, 0, 30, false)))
 }
 
-async fn data(schema: &IndexerSchema, request: Request) -> anyhow::Result<serde_json::Value> {
+pub(super) async fn data(schema: &IndexerSchema, request: Request) -> anyhow::Result<serde_json::Value> {
     let response = schema.execute(request).await;
     anyhow::ensure!(response.errors.is_empty(), "{:?}", response.errors);
     Ok(response.data.into_json()?)
