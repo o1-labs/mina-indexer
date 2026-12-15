@@ -1,6 +1,9 @@
 //! GraphQL `snarks` endpoint
 
-use super::{db, gen::BlockQueryInput, get_block, get_block_canonicity, pk::ProverPK};
+use super::{
+    db, gen::BlockQueryInput, get_block, get_block_canonicity, pk::ProverPK, rows::Rows,
+    scan_time_limit,
+};
 use crate::{
     base::{public_key::PublicKey, state_hash::StateHash},
     block::{precomputed::PrecomputedBlock, store::BlockStore},
@@ -131,13 +134,17 @@ impl SnarkQueryRoot {
             sort_by.unwrap_or(SnarkSortByInput::BlockHeightDesc),
             limit,
             offset,
+            Rows::list(scan_time_limit(ctx)),
         )
+        .map(Rows::into_vec)
     }
 
     /// Total snarks matching `query` -- the count companion to `snarks`, for a
     /// gateway to compute total pages. Runs the same dispatch (same filters),
-    /// uncapped and unpaged, and counts the result so the count can never
-    /// disagree with the list.
+    /// uncapped and unpaged, and counts the rows without keeping them, so the
+    /// count can never disagree with the list. A count with no filter is read
+    /// from the store's snark counter. A scan that runs past the execution
+    /// timeout stops with an error.
     #[graphql(cache_control(max_age = 3600))]
     async fn snarks_count(
         &self,
@@ -145,12 +152,19 @@ impl SnarkQueryRoot {
         query: Option<SnarkQueryInput>,
         sort_by: Option<SnarkSortByInput>,
     ) -> Result<u32> {
+        let db = db(ctx);
+        if query.is_none() {
+            // every snark, in any block: the store counts them as it adds them
+            return Ok(db.get_snarks_total_count()?);
+        }
+
         let all = snarks_dispatch(
-            db(ctx),
+            db,
             query,
             sort_by.unwrap_or(SnarkSortByInput::BlockHeightDesc),
             usize::MAX,
             0,
+            Rows::count(scan_time_limit(ctx)),
         )?;
         Ok(all.len() as u32)
     }
@@ -167,9 +181,8 @@ fn snarks_dispatch(
     sort_by: SnarkSortByInput,
     limit: usize,
     offset: usize,
-) -> Result<Vec<SnarkWithCanonicity>> {
-    let mut snarks = <Vec<SnarkWithCanonicity>>::new();
-
+    mut snarks: Rows<SnarkWithCanonicity>,
+) -> Result<Rows<SnarkWithCanonicity>> {
     // state hash
     if let Some(state_hash) = query
         .as_ref()
@@ -184,9 +197,11 @@ fn snarks_dispatch(
             )));
         }
 
+        // the snarks of one block
+        let mut found = <Vec<SnarkWithCanonicity>>::new();
         let state_hash: StateHash = state_hash.clone().into();
         if let Some(block_snarks) = db.get_block_snark_work(&state_hash)? {
-            snarks = block_snarks
+            found = block_snarks
                 .into_iter()
                 .flat_map(|snark| {
                     snark_summary_matches_query(
@@ -205,17 +220,18 @@ fn snarks_dispatch(
         }
 
         match sort_by {
-            SnarkSortByInput::BlockHeightAsc => snarks.reverse(),
+            SnarkSortByInput::BlockHeightAsc => found.reverse(),
             SnarkSortByInput::BlockHeightDesc => (),
         }
 
-        let snarks = snarks.into_iter().skip(offset).take(limit).collect();
+        snarks.extend(found.into_iter().skip(offset).take(limit));
         return Ok(snarks);
     }
 
     // block height
     if let Some(block_height) = query.as_ref().and_then(|q| q.block_height) {
-        let mut snarks: Vec<SnarkWithCanonicity> = db
+        // the snarks of the blocks at one height
+        let mut found: Vec<SnarkWithCanonicity> = db
             .get_blocks_at_height(block_height)?
             .iter()
             .flat_map(|state_hash| {
@@ -228,11 +244,11 @@ fn snarks_dispatch(
             .collect();
 
         match sort_by {
-            SnarkSortByInput::BlockHeightAsc => snarks.reverse(),
+            SnarkSortByInput::BlockHeightAsc => found.reverse(),
             SnarkSortByInput::BlockHeightDesc => (),
         }
 
-        let snarks = snarks.into_iter().skip(offset).take(limit).collect();
+        snarks.extend(found.into_iter().skip(offset).take(limit));
         return Ok(snarks);
     }
 
@@ -257,6 +273,8 @@ fn snarks_dispatch(
 
             let mut skipped = 0;
             'outer: for (key, snark) in db.snark_prover_block_height_iterator(mode).flatten() {
+                snarks.check_deadline()?;
+
                 // exit if prover isn't the same
                 if key[..PublicKey::LEN] != *prover.0.as_bytes() {
                     break;
@@ -333,6 +351,8 @@ fn snarks_dispatch(
 
             let mut skipped = 0;
             'outer: for (key, snark) in db.snark_prover_block_height_iterator(mode).flatten() {
+                snarks.check_deadline()?;
+
                 if key[..PublicKey::LEN] != *prover.0.as_bytes() {
                     break;
                 }
@@ -423,6 +443,8 @@ fn snarks_dispatch(
 
         let mut skipped = 0;
         'outer: for height in block_heights {
+            snarks.check_deadline()?;
+
             for state_hash in db.get_blocks_at_height(height)? {
                 // avoid deserializing PCB if possible
                 let canonical = get_block_canonicity(db, &state_hash);
@@ -477,6 +499,8 @@ fn snarks_dispatch(
 
     let mut skipped = 0;
     'outer: for (key, _) in db.blocks_height_iterator(mode).flatten() {
+        snarks.check_deadline()?;
+
         let state_hash = state_hash_suffix(&key)?;
 
         // avoid deserializing PCB if possible

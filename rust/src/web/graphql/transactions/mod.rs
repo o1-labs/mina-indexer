@@ -3,6 +3,8 @@
 use super::{
     date_time_to_scalar, db, get_block_canonicity,
     pk::{SenderPK, PK, PK_},
+    rows::Rows,
+    scan_time_limit,
 };
 use crate::{
     base::{amount::Amount, public_key::PublicKey, state_hash::StateHash},
@@ -242,13 +244,17 @@ impl TransactionsQueryRoot {
             sort_by.unwrap_or(TransactionSortByInput::BlockHeightDesc),
             limit,
             offset,
+            Rows::list(scan_time_limit(ctx)),
         )
+        .map(Rows::into_vec)
     }
 
     /// Total transactions matching `query` -- the count companion to
     /// `transactions`, for total-page math. Runs the same dispatch (same
-    /// filters), uncapped and unpaged, and counts the result so the count
-    /// can never disagree with the list.
+    /// filters), uncapped and unpaged, and counts the rows without keeping
+    /// them, so the count can never disagree with the list. A count with no
+    /// filter is read from the store's user command counter. A scan that
+    /// runs past the execution timeout stops with an error.
     #[graphql(cache_control(max_age = 3600))]
     async fn transactions_count(
         &self,
@@ -256,12 +262,20 @@ impl TransactionsQueryRoot {
         query: Option<TransactionQueryInput>,
         sort_by: Option<TransactionSortByInput>,
     ) -> Result<u32> {
+        let db = db(ctx);
+        if query.is_none() {
+            // every user command (zkApp commands included), in any block: the
+            // store counts them as it adds them
+            return Ok(db.get_user_commands_total_count()?);
+        }
+
         let all = transactions_dispatch(
-            db(ctx),
+            db,
             query,
             sort_by.unwrap_or(TransactionSortByInput::BlockHeightDesc),
             usize::MAX,
             0,
+            Rows::count(scan_time_limit(ctx)),
         )?;
         Ok(all.len() as u32)
     }
@@ -279,15 +293,14 @@ fn transactions_dispatch(
     sort_by: TransactionSortByInput,
     limit: usize,
     offset: usize,
-) -> Result<Vec<Transaction>> {
+    mut transactions: Rows<Transaction>,
+) -> Result<Rows<Transaction>> {
     let num_commands = [
         db.get_user_commands_epoch_count(None, None)?,
         db.get_user_commands_total_count()?,
         db.get_zkapp_commands_epoch_count(None, None)?,
         db.get_zkapp_commands_total_count()?,
     ];
-
-    let mut transactions = vec![];
 
     ////////////////////
     // txn hash query //
@@ -1030,7 +1043,7 @@ impl TransactionQueryInput {
 
     /// Default query handler
     fn default_query_handler(
-        txns: &mut Vec<Transaction>,
+        txns: &mut Rows<Transaction>,
         db: &Arc<IndexerStore>,
         query: Option<&Self>,
         sort_by: TransactionSortByInput,
@@ -1065,6 +1078,8 @@ impl TransactionQueryInput {
 
         let mut skipped = 0;
         for (key, value) in iter.flatten() {
+            txns.check_deadline()?;
+
             if txns.len() >= limit {
                 // exit if the limit has been reached
                 break;
@@ -1105,7 +1120,7 @@ impl TransactionQueryInput {
 
     /// Handler for block height query
     fn block_height_query_handler(
-        txns: &mut Vec<Transaction>,
+        txns: &mut Rows<Transaction>,
         db: &Arc<IndexerStore>,
         query: Option<&Self>,
         sort_by: TransactionSortByInput,
@@ -1141,6 +1156,8 @@ impl TransactionQueryInput {
         let iter = Self::zkapp_or_not_height_or_slot_iterator(db, &sort_by, min, max, query.zkapp)?;
         let mut skipped = 0;
         for (key, value) in iter.flatten() {
+            txns.check_deadline()?;
+
             if check_height && key[..U32_LEN] != block_height.to_be_bytes() || txns.len() >= limit {
                 // beyond the desired block height or limit
                 break;
@@ -1170,7 +1187,7 @@ impl TransactionQueryInput {
 
     /// Handler for block height bound query
     fn block_height_bound_query_handler(
-        txns: &mut Vec<Transaction>,
+        txns: &mut Rows<Transaction>,
         db: &Arc<IndexerStore>,
         query: Option<&Self>,
         sort_by: TransactionSortByInput,
@@ -1203,6 +1220,8 @@ impl TransactionQueryInput {
         let iter = Self::zkapp_or_not_height_or_slot_iterator(db, &sort_by, min, max, query.zkapp)?;
         let mut skipped = 0;
         for (key, value) in iter.flatten() {
+            txns.check_deadline()?;
+
             // keys have format: {u32 prefix}{txn hash}{state hash}
             if key[..U32_LEN] > *max.to_be_bytes().as_slice()
                 || key[..U32_LEN] < *min.to_be_bytes().as_slice()
@@ -1236,7 +1255,7 @@ impl TransactionQueryInput {
 
     /// Handler for date time/global slot bound query
     fn date_time_or_slot_bound_query_handler(
-        txns: &mut Vec<Transaction>,
+        txns: &mut Rows<Transaction>,
         db: &Arc<IndexerStore>,
         query: Option<&Self>,
         sort_by: TransactionSortByInput,
@@ -1292,6 +1311,8 @@ impl TransactionQueryInput {
         let iter = Self::zkapp_or_not_height_or_slot_iterator(db, &sort_by, min, max, query.zkapp)?;
         let mut skipped = 0;
         for (key, value) in iter.flatten() {
+            txns.check_deadline()?;
+
             if key[..U32_LEN] > *max.to_be_bytes().as_slice()
                 || key[..U32_LEN] < *min.to_be_bytes().as_slice()
                 || txns.len() >= limit
@@ -1325,7 +1346,7 @@ impl TransactionQueryInput {
     /// Handler for state hash query
     #[allow(clippy::too_many_arguments)]
     fn state_hash_query_handler(
-        txns: &mut Vec<Transaction>,
+        txns: &mut Rows<Transaction>,
         db: &Arc<IndexerStore>,
         query: Option<&Self>,
         sort_by: TransactionSortByInput,
@@ -1358,6 +1379,8 @@ impl TransactionQueryInput {
         let iter = Self::zkapp_or_not_height_or_slot_iterator(db, &sort_by, min, max, query.zkapp)?;
         let mut skipped = 0;
         for (key, value) in iter.flatten() {
+            txns.check_deadline()?;
+
             if key[..U32_LEN] < *min.to_be_bytes().as_slice()
                 || key[..U32_LEN] > *max.to_be_bytes().as_slice()
                 || txns.len() >= limit
@@ -1382,7 +1405,7 @@ impl TransactionQueryInput {
     /// Handler for token query
     #[allow(clippy::too_many_arguments)]
     fn token_query_handler(
-        txns: &mut Vec<Transaction>,
+        txns: &mut Rows<Transaction>,
         db: &Arc<IndexerStore>,
         query: Option<&Self>,
         sort_by: TransactionSortByInput,
@@ -1411,6 +1434,8 @@ impl TransactionQueryInput {
         // only iterate over specified token
         let mut skipped = 0;
         for (key, value) in iter.flatten() {
+            txns.check_deadline()?;
+
             if *token.0.as_bytes() != key[..TokenAddress::LEN] || txns.len() >= limit {
                 // beyond the desired token or limit
                 break;
@@ -1440,7 +1465,7 @@ impl TransactionQueryInput {
 
     /// Handler for from/to query
     fn from_to_query_handler(
-        txns: &mut Vec<Transaction>,
+        txns: &mut Rows<Transaction>,
         db: &Arc<IndexerStore>,
         query: Option<&Self>,
         sort_by: TransactionSortByInput,
@@ -1484,6 +1509,8 @@ impl TransactionQueryInput {
         // iterate
         let mut skipped = 0;
         for (key, value) in iter.flatten() {
+            txns.check_deadline()?;
+
             if key[..PublicKey::LEN] != *pk.0.as_bytes() || txns.len() >= limit {
                 // beyond the desired public key or limit
                 break;

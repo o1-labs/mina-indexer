@@ -1144,8 +1144,10 @@ type Root {
 	"""
 	Total blocks matching `query` -- the count companion to `blocks`, for a
 	gateway to compute total pages. Runs the same dispatch (same filters),
-	uncapped and unpaged, and counts the result so the count can never
-	disagree with the list.
+	uncapped and unpaged, and counts the rows without keeping them, so the
+	count can never disagree with the list. A count with no filter is read
+	from the store's block counter. A scan that runs past the execution
+	timeout stops with an error.
 	"""
 	blocksCount(query: BlockQueryInput, sortBy: BlockSortByInput): Int!
 	"""
@@ -1202,24 +1204,30 @@ type Root {
 	"""
 	Total transactions matching `query` -- the count companion to
 	`transactions`, for total-page math. Runs the same dispatch (same
-	filters), uncapped and unpaged, and counts the result so the count
-	can never disagree with the list.
+	filters), uncapped and unpaged, and counts the rows without keeping
+	them, so the count can never disagree with the list. A count with no
+	filter is read from the store's user command counter. A scan that
+	runs past the execution timeout stops with an error.
 	"""
 	transactionsCount(query: TransactionQueryInput, sortBy: TransactionSortByInput): Int!
 	internalCommands(query: InternalCommandQueryInput, sortBy: InternalCommandSortByInput, limit: Int! = 100, offset: Int! = 0): [InternalCommandWithMeta!]!
 	"""
 	Total internal commands matching `query` -- the count companion to
 	`internalCommands`, for total-page math. Runs the same dispatch (same
-	filters), uncapped and unpaged, and counts the result so the count can
-	never disagree with the list.
+	filters), uncapped and unpaged, and counts the rows without keeping
+	them, so the count can never disagree with the list. A count with no
+	filter is read from the store's internal command counter. A scan that
+	runs past the execution timeout stops with an error.
 	"""
 	internalCommandsCount(query: InternalCommandQueryInput, sortBy: InternalCommandSortByInput): Int!
 	snarks(query: SnarkQueryInput, sortBy: SnarkSortByInput, limit: Int! = 100, offset: Int! = 0): [SnarkWithCanonicity!]!
 	"""
 	Total snarks matching `query` -- the count companion to `snarks`, for a
 	gateway to compute total pages. Runs the same dispatch (same filters),
-	uncapped and unpaged, and counts the result so the count can never
-	disagree with the list.
+	uncapped and unpaged, and counts the rows without keeping them, so the
+	count can never disagree with the list. A count with no filter is read
+	from the store's snark counter. A scan that runs past the execution
+	timeout stops with an error.
 	"""
 	snarksCount(query: SnarkQueryInput, sortBy: SnarkSortByInput): Int!
 	stagedLedgerAccounts(query: StagedLedgerQueryInput, sortBy: StagedLedgerSortByInput, limit: Int! = 100, offset: Int! = 0): [StagedLedgerAccount!]

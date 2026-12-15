@@ -5,6 +5,8 @@ use super::{
     gen::BlockQueryInput,
     get_block, get_block_canonicity,
     pk::RecipientPK,
+    rows::Rows,
+    scan_time_limit,
 };
 use crate::{
     base::{public_key::PublicKey, state_hash::StateHash},
@@ -208,13 +210,21 @@ impl InternalCommandQueryRoot {
     ) -> Result<Vec<InternalCommandWithMeta>> {
         let limit = limit.min(crate::constants::GRAPHQL_MAX_PAGE_SIZE);
         let db = db(ctx);
-        dispatch(db, query, sort_by.unwrap_or_default(), limit, offset)
+        let input = DispatchInput {
+            query,
+            sort_by: sort_by.unwrap_or_default(),
+            limit,
+            offset,
+        };
+        dispatch(db, &input, Rows::list(scan_time_limit(ctx))).map(Rows::into_vec)
     }
 
     /// Total internal commands matching `query` -- the count companion to
     /// `internalCommands`, for total-page math. Runs the same dispatch (same
-    /// filters), uncapped and unpaged, and counts the result so the count can
-    /// never disagree with the list.
+    /// filters), uncapped and unpaged, and counts the rows without keeping
+    /// them, so the count can never disagree with the list. A count with no
+    /// filter is read from the store's internal command counter. A scan that
+    /// runs past the execution timeout stops with an error.
     #[graphql(cache_control(max_age = 3600))]
     async fn internal_commands_count(
         &self,
@@ -223,22 +233,43 @@ impl InternalCommandQueryRoot {
         sort_by: Option<InternalCommandSortByInput>,
     ) -> Result<u32> {
         let db = db(ctx);
-        let all = dispatch(db, query, sort_by.unwrap_or_default(), usize::MAX, 0)?;
+        if query.is_none() {
+            // every internal command, in any block: the store counts them as
+            // it adds them
+            return Ok(db.get_internal_commands_total_count()?);
+        }
+
+        // every row: no cap and no page
+        let input = DispatchInput {
+            query,
+            sort_by: sort_by.unwrap_or_default(),
+            limit: usize::MAX,
+            offset: 0,
+        };
+        let all = dispatch(db, &input, Rows::count(scan_time_limit(ctx)))?;
         Ok(all.len() as u32)
     }
 }
 
-/// Shared query dispatch for `internalCommands` / `internalCommandsCount`: routes
-/// to the state-hash / block-height / recipient / default handler by the query
-/// shape, so the list and the count always apply the same filters. `limit` and
-/// `offset` page the result (the count passes `usize::MAX` / `0`).
-fn dispatch(
-    db: &Arc<IndexerStore>,
+/// What `internalCommands` and `internalCommandsCount` ask of the dispatch:
+/// the filter, the order, and the page of the result. The count asks for
+/// every row (`limit: usize::MAX`, `offset: 0`).
+struct DispatchInput {
     query: Option<InternalCommandQueryInput>,
     sort_by: InternalCommandSortByInput,
     limit: usize,
     offset: usize,
-) -> Result<Vec<InternalCommandWithMeta>> {
+}
+
+/// Shared query dispatch for `internalCommands` / `internalCommandsCount`: routes
+/// to the state-hash / block-height / recipient / default handler by the query
+/// shape, so the list and the count always apply the same filters.
+fn dispatch(
+    db: &Arc<IndexerStore>,
+    input: &DispatchInput,
+    mut internal_commands: Rows<InternalCommandWithMeta>,
+) -> Result<Rows<InternalCommandWithMeta>> {
+    let query = &input.query;
     let epoch_num_internal_commands = db.get_internal_commands_epoch_count(None, None)?;
     let total_num_internal_commands = db.get_internal_commands_total_count()?;
 
@@ -251,16 +282,15 @@ fn dispatch(
         let state_hash = StateHash::new(state_hash)
             .map_err(|_| async_graphql::Error::new(format!("Invalid state hash: {}", state_hash)))?;
 
-        return Ok(get_internal_commands_for_state_hash(
+        // the internal commands of one block
+        internal_commands.extend(get_internal_commands_for_state_hash(
             db,
-            &query,
+            input,
             &state_hash,
-            sort_by,
-            limit,
-            offset,
             epoch_num_internal_commands,
             total_num_internal_commands,
         ));
+        return Ok(internal_commands);
     }
 
     // block height bounded query
@@ -273,12 +303,10 @@ fn dispatch(
     }) {
         return Ok(block_height_bound_query_handler(
             db,
-            query.as_ref(),
-            sort_by,
-            limit,
-            offset,
+            input,
             epoch_num_internal_commands,
             total_num_internal_commands,
+            internal_commands,
         )?);
     }
 
@@ -290,24 +318,20 @@ fn dispatch(
 
         return Ok(recipient_query_handler(
             db,
-            query.as_ref(),
+            input,
             recipient,
-            sort_by,
-            limit,
-            offset,
             epoch_num_internal_commands,
             total_num_internal_commands,
+            internal_commands,
         )?);
     }
 
     default_query_handler(
         db,
-        query,
-        sort_by,
-        limit,
-        offset,
+        input,
         epoch_num_internal_commands,
         total_num_internal_commands,
+        internal_commands,
     )
 }
 
@@ -442,17 +466,19 @@ impl InternalCommand {
 // helpers //
 /////////////
 
-#[allow(clippy::too_many_arguments)]
 fn default_query_handler(
     db: &Arc<IndexerStore>,
-    query: Option<InternalCommandQueryInput>,
-    sort_by: InternalCommandSortByInput,
-    limit: usize,
-    offset: usize,
+    input: &DispatchInput,
     epoch_num_internal_commands: u32,
     total_num_internal_commands: u32,
-) -> Result<Vec<InternalCommandWithMeta>> {
-    let mut internal_commands = vec![];
+    mut internal_commands: Rows<InternalCommandWithMeta>,
+) -> Result<Rows<InternalCommandWithMeta>> {
+    let &DispatchInput {
+        ref query,
+        sort_by,
+        limit,
+        offset,
+    } = input;
     let mut skipped = 0;
     let mode = match sort_by {
         InternalCommandSortByInput::BlockHeightAsc => IteratorMode::Start,
@@ -460,6 +486,8 @@ fn default_query_handler(
     };
 
     for (key, value) in db.internal_commands_block_height_iterator(mode).flatten() {
+        internal_commands.check_deadline()?;
+
         if internal_commands.len() >= limit {
             break;
         }
@@ -508,17 +536,19 @@ fn default_query_handler(
     Ok(internal_commands)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn get_internal_commands_for_state_hash(
     db: &Arc<IndexerStore>,
-    query: &Option<InternalCommandQueryInput>,
+    input: &DispatchInput,
     state_hash: &StateHash,
-    sort_by: InternalCommandSortByInput,
-    limit: usize,
-    offset: usize,
     epoch_num_internal_commands: u32,
     total_num_internal_commands: u32,
 ) -> Vec<InternalCommandWithMeta> {
+    let &DispatchInput {
+        ref query,
+        sort_by,
+        limit,
+        offset,
+    } = input;
     let canonical = get_block_canonicity(db, state_hash);
     if let Some(query_canonicity) = query.as_ref().and_then(|q| q.canonical) {
         if canonical != query_canonicity {
@@ -575,16 +605,21 @@ fn get_internal_commands_for_state_hash(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn block_height_bound_query_handler(
     db: &Arc<IndexerStore>,
-    query: Option<&InternalCommandQueryInput>,
-    sort_by: InternalCommandSortByInput,
-    limit: usize,
-    offset: usize,
+    input: &DispatchInput,
     epoch_num_internal_commands: u32,
     total_num_internal_commands: u32,
-) -> anyhow::Result<Vec<InternalCommandWithMeta>> {
+    mut internal_commands: Rows<InternalCommandWithMeta>,
+) -> anyhow::Result<Rows<InternalCommandWithMeta>> {
+    let &DispatchInput {
+        ref query,
+        sort_by,
+        limit,
+        offset,
+    } = input;
+    let query = query.as_ref();
+
     // height bounds
     let (min, max) = {
         let InternalCommandQueryInput {
@@ -628,9 +663,10 @@ fn block_height_bound_query_handler(
     };
 
     // iterate
-    let mut internal_commands = vec![];
     let mut skipped = 0;
     for (key, value) in iter.flatten() {
+        internal_commands.check_deadline()?;
+
         if internal_commands.len() >= limit {
             break;
         }
@@ -677,17 +713,22 @@ fn block_height_bound_query_handler(
     Ok(internal_commands)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn recipient_query_handler(
     db: &Arc<IndexerStore>,
-    query: Option<&InternalCommandQueryInput>,
+    input: &DispatchInput,
     recipient: PublicKey,
-    sort_by: InternalCommandSortByInput,
-    limit: usize,
-    offset: usize,
     epoch_num_internal_commands: u32,
     total_num_internal_commands: u32,
-) -> anyhow::Result<Vec<InternalCommandWithMeta>> {
+    mut internal_commands: Rows<InternalCommandWithMeta>,
+) -> anyhow::Result<Rows<InternalCommandWithMeta>> {
+    let &DispatchInput {
+        ref query,
+        sort_by,
+        limit,
+        offset,
+    } = input;
+    let query = query.as_ref();
+
     let pk_bytes = recipient.0.as_bytes().to_vec();
 
     // iterator
@@ -701,9 +742,10 @@ fn recipient_query_handler(
     };
 
     // iterate
-    let mut internal_commands = vec![];
     let mut skipped = 0;
     for (key, value) in iter.flatten() {
+        internal_commands.check_deadline()?;
+
         if key[..PublicKey::LEN] != pk_bytes || internal_commands.len() >= limit {
             // we've gone beyond our recipient or limit
             break;

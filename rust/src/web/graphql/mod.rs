@@ -16,6 +16,7 @@ pub mod events;
 pub mod gen;
 pub mod internal_commands;
 pub mod network_state;
+pub mod rows;
 pub mod snarks;
 pub mod staged_ledgers;
 pub mod stakes;
@@ -128,6 +129,10 @@ pub fn build_schema(
         builder = builder.extension(Timeout {
             duration: Duration::from_secs(timeout_secs),
         });
+
+        // the extension cannot stop a synchronous resolver: the scans of the
+        // list and count queries check the same limit themselves
+        builder = builder.data(rows::ScanTimeLimit(Duration::from_secs(timeout_secs)));
     }
     if disable_introspection {
         builder = builder.disable_introspection();
@@ -144,6 +149,12 @@ pub async fn indexer_graphiql() -> actix_web::Result<HttpResponse> {
 pub(crate) fn db<'a>(ctx: &'a Context) -> &'a Arc<IndexerStore> {
     ctx.data::<Arc<IndexerStore>>()
         .expect("Database should be in the context")
+}
+
+/// The execution time limit a scan started by this query must keep, if the
+/// schema has one
+pub(crate) fn scan_time_limit(ctx: &Context) -> Option<rows::ScanTimeLimit> {
+    ctx.data_opt::<rows::ScanTimeLimit>().copied()
 }
 
 /// Convert epoch milliseconds to an ISO 8601 formatted [DateTime] Scalar.
