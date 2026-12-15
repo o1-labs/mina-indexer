@@ -4,3 +4,4 @@ mod ledger;
 #[cfg(test)]
 mod orphaned_blocks;
 mod root_branch;
+mod witness_tree_bounds;
