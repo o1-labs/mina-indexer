@@ -54,3 +54,32 @@ the latency parity just clears the bar.
 
 > Fill the memory/CPU rows with measured `kubectl top pod` numbers from both
 > stacks on the same network to make the table concrete for a given deployment.
+
+## Soak test — memory over hours
+
+`soak.py` runs the indexer for hours and records its memory, to catch leaks:
+memory that keeps growing while the indexer does the same work. It starts the
+indexer on a database (an existing one, or one restored from a published
+snapshot), lets it catch up and follow the chain from the public block bucket,
+and every `--interval` samples its resident memory and the `/metrics` gauges
+(tip height, blocks processed, dangling branches, speedb block cache and table
+readers, open files). `--query-load` also sends a few bounded GraphQL list
+queries each sample.
+
+```sh
+ops/bench/soak.py --network devnet \
+  --snapshot-url https://storage.googleapis.com/mina-indexer-snapshots/devnet/devnet-latest.tar \
+  --work-dir /tmp/soak --duration 6h --query-load
+```
+
+Every sample goes to `<work-dir>/samples.csv`, the indexer's log to
+`<work-dir>/indexer.log`. The verdict leaves out the catch-up, where memory
+grows with the work, and `--warmup` (default 30m) after the indexer first
+reports it is synced. It is the least-squares slope of resident memory over the
+remaining samples, in MB per hour. It exits 0 within `--max-growth` (default
+50), 1 above it, and 2 when there is no verdict (the indexer exited, never
+caught up, or too few samples remain).
+
+A slow leak needs a long run to show: devnet makes a block every 3 minutes, so
+6 hours is about 120 blocks. Run it on a copy of the database: the indexer
+writes to it. Stdlib only; Linux only (reads `/proc`).
