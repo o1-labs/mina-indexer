@@ -658,6 +658,56 @@ impl IndexerStore {
             .sum()
     }
 
+    /// A column family is fragmented when it holds more SST files than this...
+    const FRAGMENTED_MIN_FILES: u64 = 16;
+    /// ...and they average less than this many bytes.
+    const FRAGMENTED_MAX_AVG_FILE_BYTES: u64 = 1024 * 1024;
+
+    /// Merges the SST files of every column family that holds many tiny ones,
+    /// and returns how many column families it compacted.
+    ///
+    /// Every flush writes a file for each column family with new data, and
+    /// every checkpoint flushes (the images write one an hour). In a column
+    /// family whose keys only grow, such as one sorted by block height, a new
+    /// file never overlaps the files below it, so speedb moves it down a level
+    /// whole instead of merging it. That level stays far below its size limit,
+    /// so it is never compacted, and the files pile up, each one held open
+    /// (`max_open_files = -1`). A manual compaction that rewrites the bottom
+    /// level merges them.
+    pub fn compact_fragmented_column_families(&self) -> usize {
+        let mut opts = speedb::CompactOptions::default();
+        opts.set_bottommost_level_compaction(speedb::BottommostLevelCompaction::Force);
+        let mut compacted = 0;
+        for cf in Self::cf_names() {
+            let files = self.cf_num_sst_files(cf);
+            let bytes = self.cf_property(cf, speedb::properties::TOTAL_SST_FILES_SIZE);
+            if files <= Self::FRAGMENTED_MIN_FILES
+                || bytes / files >= Self::FRAGMENTED_MAX_AVG_FILE_BYTES
+            {
+                continue;
+            }
+            if let Some(handle) = self.database.cf_handle(cf) {
+                self.database
+                    .compact_range_cf_opt(handle, None::<&[u8]>, None::<&[u8]>, &opts);
+                debug!(
+                    "Compacted column family {cf}: {files} SST files of {bytes} bytes -> {}",
+                    self.cf_num_sst_files(cf)
+                );
+                compacted += 1;
+            }
+        }
+        compacted
+    }
+
+    /// Number of SST files of one column family, over all levels
+    fn cf_num_sst_files(&self, cf: &str) -> u64 {
+        // the default `num_levels`
+        const NUM_LEVELS: usize = 7;
+        (0..NUM_LEVELS)
+            .map(|level| self.cf_property(cf, &speedb::properties::num_files_at_level(level)))
+            .sum()
+    }
+
     /// Names of all column families of the store, `default` included
     fn cf_names() -> impl Iterator<Item = &'static str> {
         std::iter::once(speedb::DEFAULT_COLUMN_FAMILY_NAME)
@@ -764,6 +814,71 @@ mod property_tests {
         assert!(store.num_sst_files() >= 2);
         assert!(store.estimate_num_keys() >= 2000);
         assert!(store.estimate_live_data_size() > 0);
+        Ok(())
+    }
+
+    /// Writes `rounds` batches of growing keys to the column family `cf`, with
+    /// a checkpoint after each batch, as the periodic checkpoints do: a
+    /// checkpoint flushes every column family.
+    fn append_with_checkpoints(store: &IndexerStore, cf: &str, rounds: u32) -> anyhow::Result<()> {
+        let checkpoints = TempDir::new()?;
+        let handle = store.database.cf_handle(cf).expect("column family");
+        for round in 0..rounds {
+            for i in 0..50u32 {
+                store
+                    .database
+                    .put_cf(handle, (round * 50 + i).to_be_bytes(), [7u8; 64])?;
+            }
+            let dir = checkpoints.path().join(round.to_string());
+            speedb::checkpoint::Checkpoint::new(&store.database)?.create_checkpoint(&dir)?;
+            std::fs::remove_dir_all(&dir)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn growing_keys_leave_one_file_per_checkpoint() -> anyhow::Result<()> {
+        let dir = TempDir::new()?;
+        let store = IndexerStore::new(dir.path(), true)?;
+        let cf = IndexerStore::COLUMN_FAMILIES[0];
+
+        append_with_checkpoints(&store, cf, 40)?;
+
+        // each file is moved down a level whole, never merged
+        let files = store.cf_num_sst_files(cf);
+        assert!(files >= 30, "{files} files");
+        Ok(())
+    }
+
+    #[test]
+    fn compaction_merges_the_files_of_fragmented_column_families() -> anyhow::Result<()> {
+        let dir = TempDir::new()?;
+        let store = IndexerStore::new(dir.path(), true)?;
+        let cf = IndexerStore::COLUMN_FAMILIES[0];
+        append_with_checkpoints(&store, cf, 40)?;
+
+        assert_eq!(store.compact_fragmented_column_families(), 1);
+
+        let files = store.cf_num_sst_files(cf);
+        assert!(files <= 2, "{files} files");
+        // every key is still there
+        let handle = store.database.cf_handle(cf).expect("column family");
+        for key in 0..40 * 50u32 {
+            assert!(store.database.get_cf(handle, key.to_be_bytes())?.is_some());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn compaction_leaves_column_families_with_few_files_alone() -> anyhow::Result<()> {
+        let dir = TempDir::new()?;
+        let store = IndexerStore::new(dir.path(), true)?;
+        let cf = IndexerStore::COLUMN_FAMILIES[0];
+        append_with_checkpoints(&store, cf, 10)?;
+        let files = store.cf_num_sst_files(cf);
+
+        assert_eq!(store.compact_fragmented_column_families(), 0);
+        assert_eq!(store.cf_num_sst_files(cf), files);
         Ok(())
     }
 
