@@ -167,8 +167,9 @@ pub static DB_SST_FILES_BYTES: LazyLock<IntGauge> = LazyLock::new(|| {
 });
 
 /// Number of live SST files across the whole store. Scrape-time gauge. speedb
-/// keeps every SST file open, so this explains most of
-/// `mina_indexer_process_open_fds`; an fd count well above it points to a leak.
+/// keeps up to `IndexerStore::MAX_OPEN_FILES` of them open, so this explains
+/// most of `mina_indexer_process_open_fds`; an fd count well above the smaller
+/// of the two points to a leak.
 pub static DB_SST_FILES: LazyLock<IntGauge> = LazyLock::new(|| {
     register_int_gauge!(
         "mina_indexer_db_sst_files",

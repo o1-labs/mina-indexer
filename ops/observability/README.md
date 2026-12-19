@@ -107,7 +107,7 @@ first event. Source: `rust/src/metrics.rs`.
 | Metric | Meaning |
 |---|---|
 | `mina_indexer_process_resident_memory_bytes` | Process RSS (from `/proc/self/status`) |
-| `mina_indexer_process_open_fds` | Open file descriptors. Mostly SST files: an fd count far above `mina_indexer_db_sst_files` points to a leak |
+| `mina_indexer_process_open_fds` | Open file descriptors. Mostly SST files, of which the store keeps at most 3072 open: an fd count far above the smaller of that and `mina_indexer_db_sst_files` points to a leak |
 | `mina_indexer_process_max_fds` | Soft `ulimit -n` of the process (`0` if unknown or unlimited) |
 | `mina_indexer_db_block_cache_bytes` | speedb block-cache RAM (read working set) |
 | `mina_indexer_db_table_readers_bytes` | RAM held by SST index/filter blocks |

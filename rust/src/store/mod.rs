@@ -307,6 +307,10 @@ impl IndexerStore {
         // so a clean shutdown drains the memtables and the next `server start`
         // opens without replaying a multi-GB WAL (minutes of recovery).
         database_opts.set_atomic_flush(true);
+        // Keep at most this many SST files open. speedb's default (-1) keeps
+        // every file open, so open files grow with the store; beyond the cap
+        // the least recently used files are closed and reopened when read.
+        database_opts.set_max_open_files(Self::MAX_OPEN_FILES);
 
         let column_families: Vec<ColumnFamilyDescriptor> = Self::COLUMN_FAMILIES
             .iter()
@@ -648,8 +652,10 @@ impl IndexerStore {
     }
 
     /// Number of live SST files, over all column families and levels. speedb
-    /// keeps every SST file open (default `max_open_files = -1`), so this is
-    /// most of the process's open file descriptors.
+    /// keeps up to [`MAX_OPEN_FILES`] of them open, so this is most of the
+    /// process's open file descriptors.
+    ///
+    /// [`MAX_OPEN_FILES`]: Self::MAX_OPEN_FILES
     pub fn num_sst_files(&self) -> u64 {
         // the default `num_levels`
         const NUM_LEVELS: usize = 7;
@@ -657,6 +663,11 @@ impl IndexerStore {
             .map(|level| self.sum_cf_property(&speedb::properties::num_files_at_level(level)))
             .sum()
     }
+
+    /// Most SST files the primary store keeps open at once: below the
+    /// documented minimum `ulimit -n` of 4096, with room for sockets and block
+    /// files
+    pub const MAX_OPEN_FILES: i32 = 3072;
 
     /// A column family is fragmented when it holds more SST files than this...
     const FRAGMENTED_MIN_FILES: u64 = 16;
@@ -671,9 +682,11 @@ impl IndexerStore {
     /// family whose keys only grow, such as one sorted by block height, a new
     /// file never overlaps the files below it, so speedb moves it down a level
     /// whole instead of merging it. That level stays far below its size limit,
-    /// so it is never compacted, and the files pile up, each one held open
-    /// (`max_open_files = -1`). A manual compaction that rewrites the bottom
+    /// so it is never compacted, and the files pile up, each one held open up
+    /// to [`MAX_OPEN_FILES`]. A manual compaction that rewrites the bottom
     /// level merges them.
+    ///
+    /// [`MAX_OPEN_FILES`]: Self::MAX_OPEN_FILES
     pub fn compact_fragmented_column_families(&self) -> usize {
         let mut opts = speedb::CompactOptions::default();
         opts.set_bottommost_level_compaction(speedb::BottommostLevelCompaction::Force);
@@ -879,6 +892,23 @@ mod property_tests {
 
         assert_eq!(store.compact_fragmented_column_families(), 0);
         assert_eq!(store.cf_num_sst_files(cf), files);
+        Ok(())
+    }
+
+    #[test]
+    fn store_caps_its_open_files() -> anyhow::Result<()> {
+        let dir = TempDir::new()?;
+        let _store = IndexerStore::new(dir.path(), true)?;
+
+        // speedb writes the options it opened with to an `OPTIONS-*` file
+        let options = std::fs::read_dir(dir.path())?
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("OPTIONS-"))
+            .map(|entry| std::fs::read_to_string(entry.path()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let expected = format!("max_open_files={}", IndexerStore::MAX_OPEN_FILES);
+        assert!(!options.is_empty());
+        assert!(options.iter().all(|text| text.contains(&expected)));
         Ok(())
     }
 
