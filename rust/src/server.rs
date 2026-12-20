@@ -282,6 +282,9 @@ impl IndexerConfiguration {
 
         Checkpoint::new(&store.database)?.create_checkpoint(&temp_checkpoint_dir)?;
         fs::remove_dir_all(&temp_checkpoint_dir)?;
+        // the checkpoint flushed every column family: merge the tiny files that
+        // flushes leave behind
+        store.compact_fragmented_column_families();
 
         Ok(state)
     }
@@ -373,6 +376,7 @@ fn spawn_periodic_checkpoints(store: Arc<IndexerStore>, dir: PathBuf) {
         tick.tick().await; // consume the immediate first tick
         loop {
             tick.tick().await;
+            let compact_store = store.clone();
             let store = store.clone();
             let dir = dir.clone();
             // create_checkpoint is blocking I/O — keep it off the async workers
@@ -382,6 +386,17 @@ fn spawn_periodic_checkpoints(store: Arc<IndexerStore>, dir: PathBuf) {
                 }
                 Ok(Err(e)) => tracing::error!(error = %e, "DB checkpoint failed"),
                 Err(e) => tracing::error!(error = %e, "DB checkpoint task panicked"),
+            }
+            // the checkpoint flushed every column family: merge the tiny files
+            // that flushes leave behind
+            match tokio::task::spawn_blocking(move || {
+                compact_store.compact_fragmented_column_families()
+            })
+            .await
+            {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(column_families = n, "Compacted fragmented column families"),
+                Err(e) => tracing::error!(error = %e, "DB compaction task panicked"),
             }
         }
     });

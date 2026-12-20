@@ -50,8 +50,8 @@ by random reads across SST files; spinning disk will not keep up. The mesa-mut c
 ~52 GB (30 GB speedb + 21 GB blocks + ~0.9 GB genesis) and grows with the chain; **mainnet
 is several times larger** — budget generously.
 
-> **`ulimit -n ≥ 4096` is mandatory** on any tier. The indexer opens many SST files; a
-> too-low file-descriptor limit will crash it. Set it before launch (systemd:
+> **`ulimit -n ≥ 4096` is mandatory** on any tier. The indexer keeps up to 3072 SST files
+> open; a too-low file-descriptor limit will crash it. Set it before launch (systemd:
 > `LimitNOFILE=`; Docker: `--ulimit nofile=4096`).
 
 For heavy aggregate query traffic, keep a single writer and front it with **read
