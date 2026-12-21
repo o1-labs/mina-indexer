@@ -541,7 +541,7 @@ mod tests {
             account_diffs: vec![vec![AccountDiff::Delegation(DelegationDiff {
                 delegator: public_key.clone(),
                 delegate,
-                nonce: prev_nonce + 1,
+                nonce: Some(prev_nonce + 1),
                 txn_hash: TxnHash::default(),
             })]],
             token_diffs: vec![],

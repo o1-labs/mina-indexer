@@ -106,7 +106,9 @@ pub struct PaymentDiff {
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Hash, Serialize, Deserialize)]
 pub struct DelegationDiff {
-    pub nonce: Nonce,
+    /// The delegator's nonce after the delegation, or `None` when it does not
+    /// change (a zkApp account update that sets the delegate)
+    pub nonce: Option<Nonce>,
     pub delegator: PublicKey,
     pub delegate: PublicKey,
     pub txn_hash: TxnHash,
@@ -221,7 +223,7 @@ impl AccountDiff {
                 vec![vec![AccountDiff::Delegation(DelegationDiff {
                     delegator: delegation.delegator,
                     delegate: delegation.delegate,
-                    nonce: delegation.nonce + 1,
+                    nonce: Some(delegation.nonce + 1),
                     txn_hash,
                 })]]
             }
@@ -542,7 +544,7 @@ impl AccountDiff {
                 delegator: sender.into(),
                 delegate: receiver.into(),
                 txn_hash: txn_hash.unwrap_or_default(),
-                nonce,
+                nonce: Some(nonce),
             })]],
             AccountDiffType::Coinbase => vec![vec![Self::Coinbase(CoinbaseDiff {
                 public_key: sender.into(),
@@ -912,10 +914,11 @@ impl std::fmt::Debug for PaymentDiff {
 
 impl std::fmt::Debug for DelegationDiff {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let nonce = self.nonce.map_or_else(|| "-".to_string(), |n| n.to_string());
         write!(
             f,
             "{} -({})-> {} | {}",
-            self.delegate, self.nonce, self.delegator, self.txn_hash
+            self.delegate, nonce, self.delegator, self.txn_hash
         )
     }
 }
@@ -1150,7 +1153,7 @@ mod tests {
         assert_eq!(fee_transfer_via_coinbase_diff_debit.amount(), -500);
 
         let delegation_diff = AccountDiff::Delegation(DelegationDiff {
-            nonce: Nonce(42),
+            nonce: Some(Nonce(42)),
             delegator: PublicKey::new("B62qpYZ5BUaXq7gkUksirDA5c7okVMBY6VrQbj7YHLARWiBvu6A2fqi")?,
             delegate: PublicKey::new("B62qjSytpSK7aEauBprjXDSZwc9ai4YMv9tpmXLQK14Vy941YV36rMz")?,
             txn_hash: TxnHash::default(),
@@ -1286,7 +1289,7 @@ mod tests {
             vec![vec![AccountDiff::Delegation(DelegationDiff {
                 delegator: delegator_public_key,
                 delegate: delegate_public_key,
-                nonce: nonce + 1,
+                nonce: Some(nonce + 1),
                 txn_hash: TxnHash::default(),
             })]]
         );
@@ -1330,10 +1333,31 @@ mod tests {
     }
 
     #[test]
+    fn delegation_diff_reads_stored_diffs() -> anyhow::Result<()> {
+        let diff = DelegationDiff {
+            nonce: Some(Nonce(42)),
+            delegator: PublicKey::from("B62qpYZ5BUaXq7gkUksirDA5c7okVMBY6VrQbj7YHLARWiBvu6A2fqi"),
+            delegate: PublicKey::from("B62qjSytpSK7aEauBprjXDSZwc9ai4YMv9tpmXLQK14Vy941YV36rMz"),
+            txn_hash: TxnHash::default(),
+        };
+
+        // a nonce is stored as before the nonce became optional: plain
+        let json = serde_json::to_value(&diff)?;
+        assert_eq!(json["nonce"], serde_json::to_value(Nonce(42))?);
+        assert_eq!(serde_json::from_value::<DelegationDiff>(json)?, diff);
+
+        // a zkApp delegate update stores none
+        let zkapp = DelegationDiff { nonce: None, ..diff };
+        let json = serde_json::to_value(&zkapp)?;
+        assert_eq!(serde_json::from_value::<DelegationDiff>(json)?, zkapp);
+        Ok(())
+    }
+
+    #[test]
     fn test_public_key_delegation() {
         let delegator = PublicKey::from("B62qpYZ5BUaXq7gkUksirDA5c7okVMBY6VrQbj7YHLARWiBvu6A2fqi");
         let delegation_diff = DelegationDiff {
-            nonce: Nonce(42),
+            nonce: Some(Nonce(42)),
             delegator: delegator.clone(),
             delegate: PublicKey::from("B62qjSytpSK7aEauBprjXDSZwc9ai4YMv9tpmXLQK14Vy941YV36rMz"),
             txn_hash: TxnHash::default(),

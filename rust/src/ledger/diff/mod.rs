@@ -335,7 +335,7 @@ mod tests {
                 })] => res.push((
                     delegator.0.clone(),
                     delegate.0.clone(),
-                    AccountDiffType::Delegation(*nonce),
+                    AccountDiffType::Delegation(nonce.unwrap_or_default()),
                     0,
                     Some(txn_hash.clone()),
                 )),

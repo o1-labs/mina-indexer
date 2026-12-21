@@ -180,7 +180,7 @@ impl ZkappDiff {
         Self::expand_delegate_diff(
             &mut account_diffs,
             self.public_key.to_owned(),
-            self.nonce.unwrap_or_default(),
+            self.nonce,
             self.delegate,
             self.txn_hash.to_owned(),
         );
@@ -300,7 +300,7 @@ impl ZkappDiff {
     fn expand_delegate_diff(
         account_diffs: &mut Vec<AccountDiff>,
         pk: PublicKey,
-        nonce: Nonce,
+        nonce: Option<Nonce>,
         delegate: Option<PublicKey>,
         txn_hash: TxnHash,
     ) {

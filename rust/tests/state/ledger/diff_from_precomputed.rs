@@ -116,7 +116,7 @@ async fn account_diffs() -> anyhow::Result<()> {
                 println!("\n* Delegation");
                 println!("delegate:  {delegate}");
                 println!("delegator: {delegator}");
-                println!("nonce:     {nonce}");
+                println!("nonce:     {nonce:?}");
             }
             Coinbase(CoinbaseDiff { public_key, amount }) => {
                 println!("\n* Coinbase");
