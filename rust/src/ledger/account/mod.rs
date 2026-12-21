@@ -301,15 +301,16 @@ impl Account {
     /// # Arguments
     ///
     /// * `delegate` - The new delegate public key for the account.
-    /// * `updated_nonce` - The new nonce for the account.
+    /// * `updated_nonce` - The new nonce for the account, or `None` to keep it
+    ///   (a zkApp account update that sets the delegate)
     ///
     /// # Returns
     ///
     /// A new `Account` instance with the updated delegate and nonce.
-    pub fn delegation(self, delegate: PublicKey, updated_nonce: Nonce) -> Self {
+    pub fn delegation(self, delegate: PublicKey, updated_nonce: Option<Nonce>) -> Self {
         Self {
             delegate: delegate.into(),
-            nonce: Some(updated_nonce),
+            nonce: updated_nonce.or(self.nonce),
             ..self
         }
     }
@@ -317,10 +318,11 @@ impl Account {
     /// Unapply a delegation
     pub fn delegation_unapply(self, diff: &DelegationDiff) -> Self {
         Self {
-            nonce: if self.nonce.map(|n| n.0) == Some(0) {
-                None
-            } else {
-                Some(diff.nonce - 1)
+            nonce: match diff.nonce {
+                // the delegation did not change the nonce
+                None => self.nonce,
+                Some(_) if self.nonce.map(|n| n.0) == Some(0) => None,
+                Some(nonce) => Some(nonce - 1),
             },
             delegate: self.public_key.clone().into(),
             ..self
@@ -1076,6 +1078,52 @@ mod tests {
                 ..before
             }
         );
+    }
+
+    #[test]
+    fn zkapp_delegate_change_keeps_the_nonce() {
+        let pk = PublicKey::default();
+        let delegate = PublicKey::from("B62qn4SxXSBZuCUCKH3ZqgP32eab9bKNrEXkjoczEnerihQrSNnxoc5");
+        let state_hash = StateHash::default();
+
+        // a zkApp account whose nonce an earlier account update incremented
+        let before = Account {
+            public_key: pk.clone(),
+            nonce: Some(1.into()),
+            zkapp: Some(ZkappAccount::default()),
+            ..Default::default()
+        };
+
+        // a zkApp command's diff carries no nonce for its account updates
+        let diff = ZkappDiff {
+            nonce: None,
+            delegate: Some(delegate.clone()),
+            public_key: pk.clone(),
+            ..Default::default()
+        };
+
+        let mut after = before.clone();
+        for diff in diff.clone().expand() {
+            after = after.apply_account_diff(&diff, &state_hash);
+        }
+
+        // only the delegate changes: a delegate update does not touch the nonce
+        assert_eq!(
+            after,
+            Account {
+                delegate: delegate.into(),
+                ..before.clone()
+            }
+        );
+
+        // undoing it leaves the nonce alone too
+        let mut undone = after;
+        for diff in diff.expand().iter().rev() {
+            undone = undone
+                .unapply_account_diff(diff, &state_hash, false)
+                .expect("account");
+        }
+        assert_eq!(undone.nonce, before.nonce);
     }
 
     #[test]
