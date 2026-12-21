@@ -1013,6 +1013,25 @@ impl PrecomputedBlock {
         }
     }
 
+    /// The block's slot within its epoch: its slot since the last hard fork
+    /// modulo the slots per epoch, as the protocol counts epochs
+    pub fn epoch_slot(&self) -> u32 {
+        match self {
+            Self::V1(v1) => {
+                let slot = &v1.protocol_state.body.t.t.consensus_state.t.t.curr_global_slot.t.t;
+                slot.slot_number.t.t % slot.slots_per_epoch.t.t
+            }
+            Self::V2(v2) => {
+                let slot = &v2
+                    .protocol_state
+                    .body
+                    .consensus_state
+                    .curr_global_slot_since_hard_fork;
+                slot.slot_number.0 % slot.slots_per_epoch.0
+            }
+        }
+    }
+
     pub fn min_window_density(&self) -> u32 {
         match self {
             Self::V1(v1) => {
@@ -1585,6 +1604,23 @@ mod tests {
     use anyhow::bail;
     use hex_literal::hex;
     use std::path::PathBuf;
+
+    #[test]
+    fn epoch_slot_is_the_slot_since_the_hard_fork_within_its_epoch() -> anyhow::Result<()> {
+        let mesa = PcbVersion::V2(CurrencyEncoding::DecimalMina);
+        for (path, version, slot) in [
+            // mainnet before its first fork: global slot 155140, epoch 21
+            ("./tests/data/sequential_blocks/mainnet-105489-3NLFXtdzaFW2WX6KgrxMjL4enE4pCa9hAsVUPm47PT6337SXgBGh.json", PcbVersion::V1, 5200),
+            // devnet after its fork: global slot 861214, 1654 since the fork
+            ("./tests/data/devnet/devnet-546365-3NLP4wdhHVC6iPJPui2yZhL2BWbLMMqJNyBBVzYTpYvp7HP878Bd.json", mesa.clone(), 1654),
+            // mainnet after its fork
+            ("./tests/data/mainnet-mesa/mainnet-548185-3NKrDP9Sp2e9QjRDMYPuG8nsQwto4u5NwBreZ64fyhNtNTGGiN2i.json", mesa, 95),
+        ] {
+            let block = PrecomputedBlock::parse_file(&PathBuf::from(path), version)?;
+            assert_eq!(block.epoch_slot(), slot, "{path}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn vrf_output_v1() -> anyhow::Result<()> {
