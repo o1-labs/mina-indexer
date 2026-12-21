@@ -41,7 +41,10 @@ impl IndexerStoreVersion {
     // 21: fee transfers are stored as the protocol's net internal commands,
     // with the fee transfers via coinbase. Databases built before this hold
     // gross fee flows in blocks with SNARK work and must be rebuilt.
-    pub const MINOR: u32 = 21;
+    // 22: a zkApp account update that sets the delegate keeps the account's
+    // nonce. Databases built before this hold nonce 0 for such accounts and
+    // must be rebuilt.
+    pub const MINOR: u32 = 22;
     pub const PATCH: u32 = 0;
 
     /// Output as `MAJOR`.`MINOR`.`PATCH`
