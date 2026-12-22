@@ -14,12 +14,11 @@ use crate::{
         store::UserCommandStore,
         AccountUpdate, CommandStatusData,
     },
-    constants::millis_to_global_slot,
     ledger::token::TokenAddress,
     store::{zkapp::tokens::ZkappTokenStore, IndexerStore},
     utility::store::{
         command::user::{user_commands_iterator_state_hash, user_commands_iterator_txn_hash},
-        common::{state_hash_suffix, U32_LEN},
+        common::{block_u32_prefix_from_key, state_hash_suffix, U32_LEN},
     },
     web::graphql::{gen::TransactionQueryInput, DateTime},
 };
@@ -1263,49 +1262,40 @@ impl TransactionQueryInput {
         limit: usize,
         offset: usize,
     ) -> anyhow::Result<()> {
-        use TransactionSortByInput::*;
-
         let query = query.expect("query input");
-        let genesis_state_hash = db
-            .get_best_block_genesis_hash()?
-            .expect("best block genesis state hash");
 
-        let (min, max) = {
-            let (min_bound, max_bound) = Self::calculate_inclusive_slot_bounds(
-                db,
-                &genesis_state_hash,
-                [
-                    query.global_slot_gt,
-                    query.global_slot_gte,
-                    query.global_slot_lt,
-                    query.global_slot_lte,
-                ],
-                [
-                    &query.date_time_gt,
-                    &query.date_time_gte,
-                    &query.date_time_lt,
-                    &query.date_time_lte,
-                ],
-            )?;
-
-            match sort_by {
-                BlockHeightAsc | BlockHeightDesc => {
-                    let min_heights = db
-                        .get_block_heights_from_global_slot(min_bound)?
-                        .expect("heights at min slot");
-                    let max_heights = db
-                        .get_block_heights_from_global_slot(max_bound)?
-                        .expect("heights at max slot");
-                    (
-                        min_heights.iter().min().copied().unwrap_or_default(),
-                        max_heights.iter().max().copied().unwrap_or(u32::MAX),
-                    )
-                }
-                GlobalSlotAsc | GlobalSlotDesc | DateTimeAsc | DateTimeDesc => {
-                    (min_bound, max_bound)
-                }
-            }
+        // the first and last slots with a block in the bounds
+        let Some((min_slot, max_slot)) = Self::calculate_inclusive_slot_bounds(
+            db,
+            [
+                query.global_slot_gt,
+                query.global_slot_gte,
+                query.global_slot_lt,
+                query.global_slot_lte,
+            ],
+            [
+                &query.date_time_gt,
+                &query.date_time_gte,
+                &query.date_time_lt,
+                &query.date_time_lte,
+            ],
+        )?
+        else {
+            // no block in the bounds
+            return Ok(());
         };
+
+        // the transactions are keyed by block height, whatever the sort: the
+        // heights of the blocks at the first and last slots bound the walk,
+        // and each row's slot is checked below
+        let min = block_heights_at_slot(db, min_slot)?
+            .into_iter()
+            .min()
+            .unwrap_or_default();
+        let max = block_heights_at_slot(db, max_slot)?
+            .into_iter()
+            .max()
+            .unwrap_or(u32::MAX);
         let max = max.saturating_add(1);
 
         let iter = Self::zkapp_or_not_height_or_slot_iterator(db, &sort_by, min, max, query.zkapp)?;
@@ -1331,7 +1321,7 @@ impl TransactionQueryInput {
             }
 
             let txn = Transaction::new(serde_json::from_slice(&value)?, db, num_commands);
-            if query.matches(&txn) {
+            if (min_slot..=max_slot).contains(&txn.transaction.global_slot) && query.matches(&txn) {
                 if skipped < offset {
                     skipped += 1;
                 } else {
@@ -1608,58 +1598,128 @@ impl TransactionQueryInput {
         Ok((min_bound, max_bound))
     }
 
+    /// The first and last global slots with a block in the global slot and
+    /// date bounds `[gt, gte, lt, lte]`, or `None` when no block is in them.
+    /// A block's date is the start of its slot.
     pub fn calculate_inclusive_slot_bounds(
         db: &Arc<IndexerStore>,
-        genesis_state_hash: &StateHash,
         global_slot: [Option<u32>; 4],
         date_time: [&Option<DateTime>; 4],
-    ) -> anyhow::Result<(u32, u32)> {
-        let global_slot_gt = global_slot[0];
-        let global_slot_gte = global_slot[1];
-        let global_slot_lt = global_slot[2];
-        let global_slot_lte = global_slot[3];
+    ) -> anyhow::Result<Option<(u32, u32)>> {
+        let [global_slot_gt, global_slot_gte, global_slot_lt, global_slot_lte] = global_slot;
+        let [date_time_gt, date_time_gte, date_time_lt, date_time_lte] = date_time;
 
-        let date_time_gt = date_time[0];
-        let date_time_gte = date_time[1];
-        let date_time_lt = date_time[2];
-        let date_time_lte = date_time[3];
+        // inclusive lower bound
+        let mut min_bound = [global_slot_gte, global_slot_gt.map(|gt| gt.saturating_add(1))]
+            .into_iter()
+            .flatten()
+            .max()
+            .unwrap_or_default();
 
-        let min_bound = match (
-            global_slot_gte.or(date_time_gte
-                .as_ref()
-                .map(|dt| millis_to_global_slot(dt.timestamp_millis()))),
-            global_slot_gt.or(date_time_gt
-                .as_ref()
-                .map(|dt| millis_to_global_slot(dt.timestamp_millis()))),
-        ) {
-            (Some(gte), Some(gt)) => gte.max(gt.saturating_add(1)),
-            (Some(gte), None) => gte,
-            (None, Some(gt)) => gt.saturating_add(1),
-            (None, None) => 0,
-        };
-        let min_bound = db
-            .get_next_global_slot_produced(genesis_state_hash, None, min_bound)?
-            .expect("min global slot produced");
+        // exclusive upper bound
+        let mut end_bound = [global_slot_lte.map(|lte| lte.saturating_add(1)), global_slot_lt]
+            .into_iter()
+            .flatten()
+            .min();
 
-        let max_bound = match (
-            global_slot_lte.or(date_time_lte
-                .as_ref()
-                .map(|dt| millis_to_global_slot(dt.timestamp_millis()))),
-            global_slot_lt.or(date_time_lt
-                .as_ref()
-                .map(|dt| millis_to_global_slot(dt.timestamp_millis()))),
-        ) {
-            (Some(lte), Some(lt)) => lte.min(lt.saturating_sub(1)),
-            (Some(lte), None) => lte,
-            (None, Some(lt)) => lt.saturating_sub(1),
-            (None, None) => db
-                .get_best_block_global_slot()?
-                .expect("best block global slot"),
-        };
-        let max_bound = db.get_prev_global_slot_produced(genesis_state_hash, None, max_bound)?;
+        // the date bounds, as the first slot with a block at or after a date
+        for (date_time, after) in [(date_time_gte, 0), (date_time_gt, 1)] {
+            if let Some(date_time) = date_time {
+                match first_slot_at_or_after(db, date_time.timestamp_millis() + after)? {
+                    Some(slot) => min_bound = min_bound.max(slot),
+                    // every block is earlier
+                    None => return Ok(None),
+                }
+            }
+        }
+        for (date_time, after) in [(date_time_lt, 0), (date_time_lte, 1)] {
+            if let Some(date_time) = date_time {
+                if let Some(slot) = first_slot_at_or_after(db, date_time.timestamp_millis() + after)? {
+                    end_bound = Some(end_bound.map_or(slot, |end| end.min(slot)));
+                }
+            }
+        }
 
-        Ok((min_bound, max_bound))
+        // the first and last slots with a block
+        let first = db
+            .blocks_global_slot_iterator(IteratorMode::From(
+                &min_bound.to_be_bytes(),
+                Direction::Forward,
+            ))
+            .flatten()
+            .next()
+            .map(|(key, _)| block_u32_prefix_from_key(&key))
+            .transpose()?;
+        let last = match end_bound {
+            None => db.blocks_global_slot_iterator(IteratorMode::End).flatten().next(),
+            Some(0) => None,
+            Some(end) => {
+                // every block at the last slot in the bounds
+                let mut key = [u8::MAX; U32_LEN + StateHash::LEN];
+                key[..U32_LEN].copy_from_slice(&(end - 1).to_be_bytes());
+
+                db.blocks_global_slot_iterator(IteratorMode::From(&key, Direction::Reverse))
+                    .flatten()
+                    .next()
+            }
+        }
+        .map(|(key, _)| block_u32_prefix_from_key(&key))
+        .transpose()?;
+
+        Ok(match (first, last) {
+            (Some(first), Some(last)) if first <= last => Some((first, last)),
+            _ => None,
+        })
     }
+}
+
+/// The first global slot with a block at or after `millis`, or `None` when
+/// every block is earlier. Block dates grow with their global slots, across
+/// forks and slot durations, so a binary search of the global slot index
+/// finds it.
+fn first_slot_at_or_after(db: &Arc<IndexerStore>, millis: i64) -> anyhow::Result<Option<u32>> {
+    // the first block at or after a global slot: its slot and date
+    let block_from = |slot: u32| -> anyhow::Result<Option<(u32, i64)>> {
+        let Some((key, _)) = db
+            .blocks_global_slot_iterator(IteratorMode::From(&slot.to_be_bytes(), Direction::Forward))
+            .flatten()
+            .next()
+        else {
+            return Ok(None);
+        };
+        let date = db
+            .get_block_date_time(&state_hash_suffix(&key)?)?
+            .unwrap_or_default();
+        Ok(Some((block_u32_prefix_from_key(&key)?, date)))
+    };
+
+    // the least slot whose next block is at or after `millis`
+    let (mut lo, mut hi) = (0, u32::MAX);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        match block_from(mid)? {
+            Some((_, date)) if date < millis => lo = mid + 1,
+            _ => hi = mid,
+        }
+    }
+    Ok(block_from(lo)?.and_then(|(slot, date)| (date >= millis).then_some(slot)))
+}
+
+/// The heights of the blocks at global slot `slot`, by the global slot index
+fn block_heights_at_slot(db: &Arc<IndexerStore>, slot: u32) -> anyhow::Result<Vec<u32>> {
+    let mut heights = vec![];
+    for (key, _) in db
+        .blocks_global_slot_iterator(IteratorMode::From(&slot.to_be_bytes(), Direction::Forward))
+        .flatten()
+    {
+        if block_u32_prefix_from_key(&key)? != slot {
+            break;
+        }
+        if let Some(height) = db.get_block_height(&state_hash_suffix(&key)?)? {
+            heights.push(height);
+        }
+    }
+    Ok(heights)
 }
 
 /////////////////
