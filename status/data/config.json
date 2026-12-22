@@ -1,0 +1,34 @@
+{
+  "network": "devnet",
+  "api": "https://devnet-indexer.gcp.o1test.net",
+  "checks": "checks",
+  "repo": "o1-labs/mina-indexer",
+  "checks_list": [
+    {
+      "id": "parity",
+      "title": "Parity with the archive node",
+      "text": "Blocks, transactions and accounts of recent blocks are the same as the archive-node-api returns."
+    },
+    {
+      "id": "account",
+      "title": "Account state",
+      "text": "Balances, nonces, delegates and token accounts of recently changed accounts are the same as a replay of the block files."
+    },
+    {
+      "id": "ledger",
+      "title": "Full epoch ledgers",
+      "text": "Every account of the published staking ledgers is the same in the indexer's ledger with the same hash."
+    },
+    {
+      "id": "memory",
+      "title": "Memory",
+      "text": "Resident memory stays under its ceiling and does not grow from day to day."
+    }
+  ],
+  "links": [
+    { "label": "Source", "url": "https://github.com/o1-labs/mina-indexer" },
+    { "label": "Operator guide", "url": "https://github.com/o1-labs/mina-indexer/blob/main/docs/operating.md" },
+    { "label": "GraphiQL", "url": "https://devnet-indexer.gcp.o1test.net/graphql" },
+    { "label": "Database snapshot", "url": "https://storage.googleapis.com/mina-indexer-snapshots/devnet/devnet-latest.manifest.json" }
+  ]
+}

@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mina Indexer status</title>
+  <meta name="description" content="Live status, daily correctness checks and roadmap of the o1Labs Mina Indexer.">
+  <script>
+    // Apply the theme before the first paint: the stored choice, else the system preference.
+    (function () {
+      var stored = null;
+      try { stored = localStorage.getItem('theme'); } catch (e) {}
+      var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      document.documentElement.setAttribute('data-theme', stored || (dark ? 'dark' : 'light'));
+    })();
+  </script>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="wrap top-row">
+      <div>
+        <h1>Mina Indexer <span class="network" id="network">devnet</span></h1>
+        <p class="lede">GraphQL and REST over the Mina chain since the Mesa fork, checked against the chain every day.</p>
+      </div>
+      <button class="theme" id="theme" type="button" aria-label="Switch between light and dark theme">◐</button>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section aria-labelledby="live-h">
+      <div class="section-head">
+        <h2 id="live-h">Live</h2>
+        <span class="muted small" id="live-updated"></span>
+      </div>
+      <div class="live card">
+        <div class="live-state">
+          <span class="badge" id="ready-badge">Checking…</span>
+          <p class="muted" id="ready-text"></p>
+        </div>
+        <dl class="facts">
+          <div><dt>Best block</dt><dd id="tip-height">–</dd></div>
+          <div><dt>Block age</dt><dd id="tip-age">–</dd></div>
+          <div><dt>Version</dt><dd id="version">–</dd></div>
+          <div><dt>Store</dt><dd id="db-version">–</dd></div>
+        </dl>
+      </div>
+      <dl class="facts facts-wide card" id="summary" hidden>
+        <div><dt>Epoch</dt><dd id="s-epoch">–</dd></div>
+        <div><dt>Accounts</dt><dd id="s-accounts">–</dd></div>
+        <div><dt>zkApp accounts</dt><dd id="s-zkapps">–</dd></div>
+        <div><dt>Blocks indexed</dt><dd id="s-blocks">–</dd></div>
+        <div><dt>User commands</dt><dd id="s-commands">–</dd></div>
+        <div><dt>SNARK work</dt><dd id="s-snarks">–</dd></div>
+      </dl>
+      <p class="endpoints small">
+        <span>GraphQL <code id="ep-graphql"></code></span>
+        <span>REST <code id="ep-rest"></code></span>
+      </p>
+    </section>
+
+    <section aria-labelledby="checks-h">
+      <div class="section-head">
+        <h2 id="checks-h">Daily checks</h2>
+        <span class="muted small">Run every day against the deployed indexer</span>
+      </div>
+      <div class="checks" id="checks"></div>
+    </section>
+
+    <section aria-labelledby="roadmap-h">
+      <div class="section-head">
+        <h2 id="roadmap-h">Roadmap</h2>
+        <span class="muted small" id="roadmap-updated"></span>
+      </div>
+      <div class="roadmap" id="roadmap"></div>
+    </section>
+
+    <section aria-labelledby="releases-h">
+      <div class="section-head">
+        <h2 id="releases-h">Releases</h2>
+      </div>
+      <ul class="releases card" id="releases"><li class="muted">Loading…</li></ul>
+    </section>
+  </main>
+
+  <footer class="wrap footer small muted" id="footer"></footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
