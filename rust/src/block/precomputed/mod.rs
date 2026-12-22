@@ -543,12 +543,15 @@ impl PrecomputedBlock {
                     .snarked_ledger_hash
                     .to_owned(),
             ),
+            // Mina's `Blockchain_state.snarked_ledger_hash`: the first pass
+            // ledger of the target of the ledger proof statement
             Self::V2(v2) => v2
                 .protocol_state
                 .body
                 .blockchain_state
                 .ledger_proof_statement
-                .connecting_ledger_left
+                .target
+                .first_pass_ledger
                 .to_owned(),
         }
     }
@@ -1604,6 +1607,28 @@ mod tests {
     use anyhow::bail;
     use hex_literal::hex;
     use std::path::PathBuf;
+
+    #[test]
+    fn snarked_ledger_hash_is_the_first_pass_target_of_the_ledger_proof() -> anyhow::Result<()> {
+        // Mina's `Blockchain_state.snarked_ledger_hash` is the first pass
+        // ledger of the target of the block's ledger proof statement; the
+        // next epoch ledger is taken from it at an epoch change
+        let version = PcbVersion::V2(CurrencyEncoding::DecimalMina);
+        for (path, snarked) in [
+            (
+                "./tests/data/devnet/devnet-587491-3NLeYAKahDjfbtnJetWiEnQXfGSukVt87ER8tbkXPJJwGkYDnieG.json",
+                "jwU1th6nqyCfuuMmMD26EeMScWwnNhF8wPrHyFLyEoBfh8qFSFo",
+            ),
+            (
+                "./tests/data/archive_compat/devnet-595435-3NKNLjvNM21jutS93Mfvj2zwd9Ddwkap13GBSySxaaJuWZVyRwqz.json",
+                "jwNdJ9MzeMUnu6qGdErpmGf9GAQRTuQWGzwSY2wwVmPoGd7jRBu",
+            ),
+        ] {
+            let block = PrecomputedBlock::parse_file(&PathBuf::from(path), version.clone())?;
+            assert_eq!(block.snarked_ledger_hash().0, snarked, "{path}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn epoch_slot_is_the_slot_since_the_hard_fork_within_its_epoch() -> anyhow::Result<()> {
