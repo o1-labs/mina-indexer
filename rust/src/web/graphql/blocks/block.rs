@@ -8,7 +8,6 @@ use crate::{
         signed::SignedCommandWithData,
         store::UserCommandStore,
     },
-    constants::epoch_slot,
     ledger::coinbase::Coinbase,
     snark_work::{store::SnarkStore, SnarkWorkSummary},
     store::IndexerStore,
@@ -433,7 +432,7 @@ impl BlockWithoutCanonicity {
         let last_vrf_output = block.last_vrf_output();
         let min_window_density = block.min_window_density();
         let slot_since_genesis = block.global_slot_since_genesis();
-        let slot = epoch_slot(slot_since_genesis);
+        let slot = block.epoch_slot();
 
         // next epoch data
         let next_epoch_seed = block.next_epoch_seed();
