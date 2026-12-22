@@ -3,7 +3,7 @@ use crate::{
     block::{precomputed::PrecomputedBlock, store::BlockStore},
     chain::{store::ChainStore, ChainId},
     command::{internal::store::InternalCommandStore, store::UserCommandStore},
-    constants::{epoch_slot, VERSION},
+    constants::VERSION,
     ledger::store::best::BestLedgerStore,
     snark_work::store::SnarkStore,
     store::{
@@ -261,7 +261,7 @@ impl BlockchainSummary {
         let min_window_density = best_tip.min_window_density();
         let next_epoch_ledger_hash = best_tip.next_epoch_ledger_hash().0;
         let previous_state_hash = best_tip.previous_state_hash().0;
-        let slot = epoch_slot(global_slot);
+        let slot = best_tip.epoch_slot();
         let snarked_ledger_hash = best_tip.snarked_ledger_hash().0;
         let staged_ledger_hash = best_tip.staged_ledger_hash().0;
         let staking_epoch_ledger_hash = best_tip.staking_epoch_ledger_hash().0;
@@ -407,10 +407,15 @@ pub async fn get_healthz(store: Data<Arc<IndexerStore>>) -> HttpResponse {
     }
 }
 
-/// Kubernetes **readiness** probe: 200 only when the best tip is fresh (within
-/// `MINA_READY_MAX_LAG_SECS` of now), else 503 -- so a bootstrapping or
-/// behind-the-tip indexer is pulled from the Service/load balancer and does not
-/// serve stale data. Clients can gate on this before trusting query results.
+/// Kubernetes **readiness** probe: 200 only when the best tip is fresh, else
+/// 503 -- so a bootstrapping or behind-the-tip indexer is pulled from the
+/// Service/load balancer and does not serve stale data. Clients can gate on
+/// this before trusting query results.
+///
+/// The tip is fresh when it is within `MINA_READY_MAX_LAG_SECS` of now, or
+/// when the indexer holds the newest block of its block source by a listing
+/// within that budget: when the chain itself produces no block for a while,
+/// the indexer is at its tip and stays ready.
 ///
 /// It is also 503 while the startup chain check runs. The body reports the
 /// blocks the indexer skipped (`degraded`, `skipped_blocks`), which are kept
@@ -427,7 +432,17 @@ pub async fn get_readyz(store: Data<Arc<IndexerStore>>) -> HttpResponse {
                 .unwrap_or_default();
             let tip_age_seconds = now_ms.saturating_sub(best_tip.timestamp()) / 1000;
             let max_lag = *READY_MAX_LAG_SECS;
-            let fresh = tip_age_seconds <= max_lag;
+
+            // an old tip is fresh when the block source has nothing newer:
+            // the chain is slow, not the indexer
+            let source_tip = store.as_ref().source_tip.get();
+            let caught_up_with_source = source_tip.is_some_and(|source_tip| {
+                source_tip.caught_up(
+                    best_tip.blockchain_length(),
+                    std::time::Duration::from_secs(max_lag),
+                )
+            });
+            let fresh = tip_age_seconds <= max_lag || caught_up_with_source;
 
             // a skipped block does not change the status code: the indexer
             // keeps serving, and a monitor reads `degraded`. Until the chain
@@ -449,6 +464,8 @@ pub async fn get_readyz(store: Data<Arc<IndexerStore>>) -> HttpResponse {
                 "tip_height": best_tip.blockchain_length(),
                 "tip_age_seconds": tip_age_seconds,
                 "max_lag_seconds": max_lag,
+                "source_tip_height": source_tip.map(|source_tip| source_tip.height),
+                "caught_up_with_source": caught_up_with_source,
             });
             if ready {
                 HttpResponse::Ok().json(body)

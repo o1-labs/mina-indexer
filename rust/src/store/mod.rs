@@ -6,6 +6,7 @@ pub mod column_families;
 pub mod database;
 pub mod fixed_keys;
 pub mod skipped_blocks;
+pub mod source_tip;
 pub mod username;
 pub mod version;
 pub mod zkapp;
@@ -26,7 +27,9 @@ pub mod username_store_impl;
 pub mod version_store_impl;
 pub mod zkapp_store_impl;
 
-use self::{database::Database, fixed_keys::FixedKeys, skipped_blocks::SkippedBlocks};
+use self::{
+    database::Database, fixed_keys::FixedKeys, skipped_blocks::SkippedBlocks, source_tip::SourceTip,
+};
 use crate::base::username::off_chain::OffChainUsernames;
 use anyhow::{anyhow, bail, Context};
 use log::{debug, info};
@@ -50,6 +53,10 @@ pub struct IndexerStore {
     /// Blocks the indexer skipped, loaded from the database when the store
     /// opens (see [skipped_blocks])
     pub skipped_blocks: SkippedBlocks,
+
+    /// The newest block the block source holds, as the block fetcher last
+    /// listed it (see [source_tip])
+    pub source_tip: SourceTip,
 }
 
 #[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -325,6 +332,7 @@ impl IndexerStore {
                 column_families,
             )?),
             skipped_blocks: SkippedBlocks::default(),
+            source_tip: SourceTip::default(),
         };
 
         // set db version
@@ -420,6 +428,7 @@ impl IndexerStore {
                 column_families,
             )?),
             skipped_blocks: SkippedBlocks::default(),
+            source_tip: SourceTip::default(),
         };
 
         read_only.load_skipped_blocks()?;

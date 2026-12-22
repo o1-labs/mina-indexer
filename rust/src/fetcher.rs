@@ -274,11 +274,12 @@ impl BlockFetcher {
         state: Arc<RwLock<IndexerState>>,
     ) -> anyhow::Result<()> {
         let fetcher = Arc::new(self);
-        let (network, min_height) = {
+        let (network, min_height, store) = {
             let state = state.read().await;
             (
                 state.version.network.to_string(),
                 state.version.genesis.blockchain_lenth + 1,
+                state.indexer_store.clone(),
             )
         };
 
@@ -329,20 +330,34 @@ impl BlockFetcher {
             // re-list the last, partial range on the next cycle to pick up
             // blocks (incl. late forks) published since
             cursor = cursor.max(tip + 1);
+
+            // the source's newest block: below the cursor, until a range lists
+            // a higher one. Unknown when a listing fails or the lookahead ends.
+            let mut source_tip = Some(cursor - 1);
             while cursor <= tip + MAX_LOOKAHEAD {
                 let fetched = tokio::select! {
                     _ = subsys.on_shutdown_requested() => return Ok(()),
                     fetched = fetcher.fetch_range(&network, cursor, cursor + SPAN) => fetched,
                 };
+                if let Ok(Some(max_height)) = fetched {
+                    source_tip = source_tip.max(Some(max_height));
+                }
                 match fetched {
                     Ok(Some(max_height)) if max_height + 1 >= cursor + SPAN => cursor += SPAN,
                     Ok(_) => break,
                     Err(e) => {
                         crate::metrics::FETCH_FAILURES.inc();
                         warn!("Block fetch failed from height {cursor}: {e:#}");
+                        source_tip = None;
                         break;
                     }
                 }
+            }
+            if cursor > tip + MAX_LOOKAHEAD {
+                source_tip = None;
+            }
+            if let (Some(store), Some(height)) = (store.as_ref(), source_tip) {
+                store.source_tip.set(height);
             }
             drop(timer);
 

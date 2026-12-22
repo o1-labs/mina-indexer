@@ -21,7 +21,7 @@ use crate::{
         },
     },
 };
-use async_graphql::{self, Context, Object, Result};
+use async_graphql::{self, Context, Object, Result, Value};
 use block::{Block, BlockSortByInput};
 use std::sync::Arc;
 
@@ -40,6 +40,7 @@ impl BlocksQueryRoot {
         ctx: &Context<'_>,
         query: Option<BlockQueryInput>,
     ) -> Result<Option<Block>> {
+        reject_unsupported_filters(ctx)?;
         let db = db(ctx);
 
         let epoch = query.as_ref().and_then(|q| {
@@ -123,6 +124,7 @@ impl BlocksQueryRoot {
         // `blocksCount(query)` for total-count / page math.
         #[graphql(default = 0)] offset: usize,
     ) -> Result<Vec<Block>> {
+        reject_unsupported_filters(ctx)?;
         let limit = limit.min(crate::constants::GRAPHQL_MAX_PAGE_SIZE);
         blocks_dispatch(
             db(ctx),
@@ -148,6 +150,7 @@ impl BlocksQueryRoot {
         query: Option<BlockQueryInput>,
         sort_by: Option<BlockSortByInput>,
     ) -> Result<u32> {
+        reject_unsupported_filters(ctx)?;
         let db = db(ctx);
         if query.is_none() {
             // every block, on any chain: the store counts them as it adds them
@@ -839,6 +842,89 @@ impl BlockQueryInput {
 /////////////
 // helpers //
 /////////////
+
+/// The block filters that `block`, `blocks` and `blocksCount` apply, by their
+/// GraphQL path. `BlockQueryInput` takes the archive-node-api's whole filter
+/// schema; any other filter in it would be ignored, and the query would answer
+/// with blocks that do not match it.
+const SUPPORTED_FILTERS: [&str; 23] = [
+    "canonical",
+    "inBestChain",
+    "stateHash",
+    "blockHeight",
+    "blockHeight_gt",
+    "blockHeight_gte",
+    "blockHeight_lt",
+    "blockHeight_lte",
+    "global_slot_since_genesis",
+    "genesisStateHash",
+    "blockStakeWinner",
+    "dateTime_gte",
+    "dateTime_lt",
+    "unique_block_producers_last_n_blocks",
+    "creatorAccount.publicKey",
+    "coinbaseReceiver.public_key",
+    "protocolState.consensusState.epoch",
+    "protocolState.consensusState.slot",
+    "protocolState.consensusState.slotSinceGenesis",
+    "protocolState.consensusState.slotSinceGenesis_gt",
+    "protocolState.consensusState.slotSinceGenesis_gte",
+    "protocolState.consensusState.slotSinceGenesis_lt",
+    "protocolState.consensusState.slotSinceGenesis_lte",
+];
+
+/// Refuses a `query` argument that sets a filter the block queries do not
+/// apply, instead of answering as if it were not there
+fn reject_unsupported_filters(ctx: &Context<'_>) -> Result<()> {
+    let arguments = ctx
+        .field()
+        .arguments()
+        .map_err(|e| async_graphql::Error::new(e.message))?;
+
+    let mut unsupported = vec![];
+    for (name, value) in &arguments {
+        if name.as_str() == "query" {
+            unsupported_filters(value, "", &mut unsupported);
+        }
+    }
+
+    if unsupported.is_empty() {
+        return Ok(());
+    }
+    Err(async_graphql::Error::new(format!(
+        "Unsupported block filter: {}. The block queries apply only: {}",
+        unsupported.join(", "),
+        SUPPORTED_FILTERS.join(", ")
+    )))
+}
+
+/// Collects the paths of the filters set in `value`, an input object at
+/// `prefix`, that are not in [SUPPORTED_FILTERS]. A null filter is not set.
+/// The top level `and` / `or` hold whole block queries.
+fn unsupported_filters(value: &Value, prefix: &str, unsupported: &mut Vec<String>) {
+    let Value::Object(filters) = value else {
+        return;
+    };
+
+    for (name, value) in filters {
+        let path = format!("{prefix}{name}");
+        let nested = format!("{path}.");
+
+        match value {
+            Value::Null => {}
+            Value::List(queries) if prefix.is_empty() && matches!(name.as_str(), "and" | "or") => {
+                for query in queries {
+                    unsupported_filters(query, "", unsupported);
+                }
+            }
+            _ if SUPPORTED_FILTERS.contains(&path.as_str()) => {}
+            Value::Object(_) if SUPPORTED_FILTERS.iter().any(|f| f.starts_with(&nested)) => {
+                unsupported_filters(value, &nested, unsupported)
+            }
+            _ => unsupported.push(path),
+        }
+    }
+}
 
 use std::cmp::Ordering::{self, *};
 

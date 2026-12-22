@@ -14,7 +14,6 @@ use crate::{
         store::UserCommandStore,
         AccountUpdate, CommandStatusData,
     },
-    constants::millis_to_global_slot,
     ledger::token::TokenAddress,
     store::{zkapp::tokens::ZkappTokenStore, IndexerStore},
     utility::store::{
@@ -27,7 +26,10 @@ use anyhow::Context as AC;
 use async_graphql::{Context, Enum, Object, Result, SimpleObject};
 use serde::Serialize;
 use speedb::{DBIterator, Direction, IteratorMode};
+use slot_range::{Bounds, SlotRange};
 use std::sync::Arc;
+
+mod slot_range;
 
 #[derive(Clone, Debug, SimpleObject)]
 pub struct Transaction {
@@ -1263,50 +1265,30 @@ impl TransactionQueryInput {
         limit: usize,
         offset: usize,
     ) -> anyhow::Result<()> {
-        use TransactionSortByInput::*;
-
         let query = query.expect("query input");
-        let genesis_state_hash = db
-            .get_best_block_genesis_hash()?
-            .expect("best block genesis state hash");
 
-        let (min, max) = {
-            let (min_bound, max_bound) = Self::calculate_inclusive_slot_bounds(
-                db,
-                &genesis_state_hash,
-                [
-                    query.global_slot_gt,
-                    query.global_slot_gte,
-                    query.global_slot_lt,
-                    query.global_slot_lte,
-                ],
-                [
-                    &query.date_time_gt,
-                    &query.date_time_gte,
-                    &query.date_time_lt,
-                    &query.date_time_lte,
-                ],
-            )?;
-
-            match sort_by {
-                BlockHeightAsc | BlockHeightDesc => {
-                    let min_heights = db
-                        .get_block_heights_from_global_slot(min_bound)?
-                        .expect("heights at min slot");
-                    let max_heights = db
-                        .get_block_heights_from_global_slot(max_bound)?
-                        .expect("heights at max slot");
-                    (
-                        min_heights.iter().min().copied().unwrap_or_default(),
-                        max_heights.iter().max().copied().unwrap_or(u32::MAX),
-                    )
-                }
-                GlobalSlotAsc | GlobalSlotDesc | DateTimeAsc | DateTimeDesc => {
-                    (min_bound, max_bound)
-                }
-            }
+        let millis = |date_time: &Option<DateTime>| date_time.as_ref().map(DateTime::timestamp_millis);
+        let slots = Bounds {
+            gt: query.global_slot_gt,
+            gte: query.global_slot_gte,
+            lt: query.global_slot_lt,
+            lte: query.global_slot_lte,
         };
-        let max = max.saturating_add(1);
+        let dates = Bounds {
+            gt: millis(&query.date_time_gt),
+            gte: millis(&query.date_time_gte),
+            lt: millis(&query.date_time_lt),
+            lte: millis(&query.date_time_lte),
+        };
+        let Some(range) = SlotRange::find(db.as_ref(), slots, dates)? else {
+            // no block in the bounds
+            return Ok(());
+        };
+
+        // the transactions are keyed by block height, whatever the sort:
+        // walk the range's heights and check each row's slot below
+        let min = range.min_height;
+        let max = range.max_height.saturating_add(1);
 
         let iter = Self::zkapp_or_not_height_or_slot_iterator(db, &sort_by, min, max, query.zkapp)?;
         let mut skipped = 0;
@@ -1331,7 +1313,7 @@ impl TransactionQueryInput {
             }
 
             let txn = Transaction::new(serde_json::from_slice(&value)?, db, num_commands);
-            if query.matches(&txn) {
+            if range.contains(txn.transaction.global_slot) && query.matches(&txn) {
                 if skipped < offset {
                     skipped += 1;
                 } else {
@@ -1604,59 +1586,6 @@ impl TransactionQueryInput {
             (None, Some(lt)) => lt.saturating_sub(1),
             (None, None) => best_block_height,
         };
-
-        Ok((min_bound, max_bound))
-    }
-
-    pub fn calculate_inclusive_slot_bounds(
-        db: &Arc<IndexerStore>,
-        genesis_state_hash: &StateHash,
-        global_slot: [Option<u32>; 4],
-        date_time: [&Option<DateTime>; 4],
-    ) -> anyhow::Result<(u32, u32)> {
-        let global_slot_gt = global_slot[0];
-        let global_slot_gte = global_slot[1];
-        let global_slot_lt = global_slot[2];
-        let global_slot_lte = global_slot[3];
-
-        let date_time_gt = date_time[0];
-        let date_time_gte = date_time[1];
-        let date_time_lt = date_time[2];
-        let date_time_lte = date_time[3];
-
-        let min_bound = match (
-            global_slot_gte.or(date_time_gte
-                .as_ref()
-                .map(|dt| millis_to_global_slot(dt.timestamp_millis()))),
-            global_slot_gt.or(date_time_gt
-                .as_ref()
-                .map(|dt| millis_to_global_slot(dt.timestamp_millis()))),
-        ) {
-            (Some(gte), Some(gt)) => gte.max(gt.saturating_add(1)),
-            (Some(gte), None) => gte,
-            (None, Some(gt)) => gt.saturating_add(1),
-            (None, None) => 0,
-        };
-        let min_bound = db
-            .get_next_global_slot_produced(genesis_state_hash, None, min_bound)?
-            .expect("min global slot produced");
-
-        let max_bound = match (
-            global_slot_lte.or(date_time_lte
-                .as_ref()
-                .map(|dt| millis_to_global_slot(dt.timestamp_millis()))),
-            global_slot_lt.or(date_time_lt
-                .as_ref()
-                .map(|dt| millis_to_global_slot(dt.timestamp_millis()))),
-        ) {
-            (Some(lte), Some(lt)) => lte.min(lt.saturating_sub(1)),
-            (Some(lte), None) => lte,
-            (None, Some(lt)) => lt.saturating_sub(1),
-            (None, None) => db
-                .get_best_block_global_slot()?
-                .expect("best block global slot"),
-        };
-        let max_bound = db.get_prev_global_slot_produced(genesis_state_hash, None, max_bound)?;
 
         Ok((min_bound, max_bound))
     }
