@@ -382,6 +382,11 @@ mod tests {
             find(slots(None, None, None, Some(5)), dates(None, Some(9 * MINUTE), None, None)),
             Some((3, 5))
         );
+        // from slot 10 and from minute 9: the later start, slot 10, applies
+        assert_eq!(
+            find(slots(None, Some(10), None, None), dates(None, Some(9 * MINUTE), None, None)),
+            Some((10, 14))
+        );
     }
 
     #[test]
