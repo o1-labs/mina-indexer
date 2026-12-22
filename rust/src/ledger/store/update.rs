@@ -89,6 +89,19 @@ fn set_block_stated_fields(account: &mut Account, stated: Option<&Account>) {
     }
 }
 
+/// Roll an unapplied delegation back to the delegate the account had before
+/// the block, which the parent block's account (`stated`) says. A delegation
+/// diff holds only the new delegate, so [Account::delegation_unapply] can only
+/// fall back to the account itself, which is wrong whenever the account had
+/// delegated to another account before.
+fn restore_delegate(account: &mut Account, diffs: &[AccountDiff], stated: Option<&Account>) {
+    if let Some(stated) = stated {
+        if diffs.iter().any(|diff| matches!(diff, AccountDiff::Delegation(_))) {
+            account.delegate = stated.delegate.to_owned();
+        }
+    }
+}
+
 /// Roll the block-stated fields back for accounts the unapplied block merely
 /// *accessed* -- ones it touched without producing any ledger diff for them.
 fn unapply_accessed_only(
@@ -533,6 +546,7 @@ impl DbAccountUpdate {
 
                 // roll the block-stated fields back to what the parent block said
                 set_block_stated_fields(&mut after, stated_before);
+                restore_delegate(&mut after, &diffs, stated_before);
 
                 if new_accounts.contains(&(pk.clone(), token.clone())) {
                     // Remove the staged account of the block being unapplied (the
@@ -653,8 +667,9 @@ fn aggregate_token_diffs(token_diffs: Vec<TokenDiff>) -> HashMap<TokenAddress, V
 mod tests {
     use super::*;
     use crate::{
-        base::amount::Amount,
-        ledger::diff::account::{PaymentDiff, UpdateType},
+        base::{amount::Amount, nonce::Nonce},
+        command::TxnHash,
+        ledger::diff::account::{DelegationDiff, PaymentDiff, UpdateType},
     };
 
     fn pk() -> PublicKey {
@@ -777,5 +792,48 @@ mod tests {
             60_000_000_000,
             "credits-first unapply underflows and inflates the balance"
         );
+    }
+
+    /// Unapplying a delegation restores the delegate the account had before
+    /// the block, not the account itself
+    #[test]
+    fn unapply_delegation_restores_the_previous_delegate() {
+        let previous = PublicKey::from("B62qn4SxXSBZuCUCKH3ZqgP32eab9bKNrEXkjoczEnerihQrSNnxoc5");
+        let next = PublicKey::from("B62qiW9Qwv9UnKfNKdBm6hRLNDobv46rVhX1trGdB35YCNT33CSCVt5");
+
+        // the account as the parent block states it: delegating to `previous`
+        let before = Account {
+            delegate: previous.into(),
+            nonce: Some(Nonce(4)),
+            ..Account::empty(pk(), TokenAddress::default(), false)
+        };
+        let diff = DelegationDiff {
+            delegator: pk(),
+            delegate: next,
+            nonce: Some(Nonce(5)),
+            txn_hash: TxnHash::default(),
+        };
+        let diffs = [AccountDiff::Delegation(diff.clone())];
+
+        let applied = before.clone().delegation(diff.delegate.clone(), diff.nonce);
+        let mut undone = applied.delegation_unapply(&diff);
+        restore_delegate(&mut undone, &diffs, Some(&before));
+        assert_eq!(undone, before);
+
+        // without the parent's account there is nothing to restore from
+        let mut unknown = before.clone().delegation(diff.delegate.clone(), diff.nonce);
+        unknown = unknown.delegation_unapply(&diff);
+        let guessed = unknown.clone();
+        restore_delegate(&mut unknown, &diffs, None);
+        assert_eq!(unknown, guessed);
+
+        // and an account the block did not delegate for keeps its delegate
+        let mut paid = before.clone();
+        restore_delegate(
+            &mut paid,
+            &[mina_payment(UpdateType::Credit, 1)],
+            Some(&Account::empty(pk(), TokenAddress::default(), false)),
+        );
+        assert_eq!(paid, before);
     }
 }
