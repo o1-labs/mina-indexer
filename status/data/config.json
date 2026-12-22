@@ -26,9 +26,25 @@
     }
   ],
   "links": [
-    { "label": "Source", "url": "https://github.com/o1-labs/mina-indexer" },
-    { "label": "Operator guide", "url": "https://github.com/o1-labs/mina-indexer/blob/main/docs/operating.md" },
-    { "label": "GraphiQL", "url": "https://devnet-indexer.gcp.o1test.net/graphql" },
-    { "label": "Database snapshot", "url": "https://storage.googleapis.com/mina-indexer-snapshots/devnet/devnet-latest.manifest.json" }
+    {
+      "label": "Source",
+      "url": "https://github.com/o1-labs/mina-indexer"
+    },
+    {
+      "label": "Getting started",
+      "url": "https://github.com/o1-labs/mina-indexer/blob/main/docs/getting-started.md"
+    },
+    {
+      "label": "Operator guide",
+      "url": "https://github.com/o1-labs/mina-indexer/blob/main/docs/operating.md"
+    },
+    {
+      "label": "Releases",
+      "url": "https://github.com/o1-labs/mina-indexer/releases"
+    },
+    {
+      "label": "Database snapshot",
+      "url": "https://storage.googleapis.com/mina-indexer-snapshots/devnet/devnet-latest.manifest.json"
+    }
   ]
 }

@@ -186,7 +186,8 @@ async function main() {
   $('network').textContent = config.network;
   $('ep-graphql').textContent = `${config.api}/graphql`;
   $('ep-rest').textContent = `${config.api}/summary`;
-  $('footer').append(...config.links.map((link) => el('a', { href: link.url }, link.label)));
+  $('footer-indexer').append(...config.links.map((link) => el('a', { href: link.url }, link.label)));
+  $('cta-graphiql').href = `${config.api}/graphql`;
 
   refreshLive(config);
   refreshVersion(config);
