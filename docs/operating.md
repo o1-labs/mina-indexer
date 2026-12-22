@@ -183,7 +183,7 @@ one that restarts forever during its first boot.
 | Endpoint | 200 when | Use for |
 | --- | --- | --- |
 | `GET /healthz` | the process is up and the store answers | **liveness** (and startup) |
-| `GET /readyz` | the best tip is fresher than `MINA_READY_MAX_LAG_SECS` (default 600 s) and the startup chain check is done | **readiness** |
+| `GET /readyz` | the best tip is fresher than `MINA_READY_MAX_LAG_SECS` (default 600 s), or is the newest block of the block source, and the startup chain check is done | **readiness** |
 | `GET /health` | a best tip exists; body carries `synced`, `tip_height`, `tip_age_seconds` | humans, dashboards |
 
 `/healthz` is deliberately independent of sync state: an indexer that is catching up is
@@ -302,9 +302,11 @@ kubectl exec deploy/mina-indexer -- curl -s localhost:8080/readyz
 ### Readiness lag budget
 
 `MINA_READY_MAX_LAG_SECS` (default 600) is how stale the tip may be and still count as
-ready. Raise it if the network itself stalls longer than that — if every replica fails
-readiness at once, the Service has no endpoints and queries fail outright, which is worse
-than serving a slightly-behind tip.
+ready. A staler tip still counts when the indexer holds the newest block its block source
+(`--block-source`) has, by a listing within the same budget: the network itself is not
+producing blocks, and pulling the indexer would only make the Service fail every query.
+The body reports `source_tip_height` and `caught_up_with_source`. Without a block source
+only the tip's age counts: raise the budget if the network stalls longer than that.
 
 ## Checkpoints & recovery
 
