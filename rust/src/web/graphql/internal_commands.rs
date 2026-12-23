@@ -632,23 +632,23 @@ fn block_height_bound_query_handler(
         } = query.expect("query will contain a value");
 
         if let Some(block_height) = block_height {
-            (*block_height, *block_height + 1)
+            (*block_height, block_height.saturating_add(1))
         } else {
             let min_bound = match (*block_height_gte, *block_height_gt) {
-                (Some(gte), Some(gt)) => gte.max(gt + 1),
+                (Some(gte), Some(gt)) => gte.max(gt.saturating_add(1)),
                 (Some(gte), None) => gte,
-                (None, Some(gt)) => gt + 1,
+                (None, Some(gt)) => gt.saturating_add(1),
                 (None, None) => 1,
             };
 
             let max_bound = match (*block_height_lte, *block_height_lt) {
-                (Some(lte), Some(lt)) => lte.min(lt - 1),
+                (Some(lte), Some(lt)) => lte.min(lt.saturating_sub(1)),
                 (Some(lte), None) => lte,
-                (None, Some(lt)) => lt - 1,
+                (None, Some(lt)) => lt.saturating_sub(1),
                 (None, None) => db.get_best_block_height()?.unwrap(),
             };
 
-            (min_bound, max_bound + 1)
+            (min_bound, max_bound.saturating_add(1))
         }
     };
 
