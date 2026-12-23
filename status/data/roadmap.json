@@ -1,0 +1,92 @@
+{
+  "updated": "2026-12-23",
+  "columns": [
+    {
+      "status": "done",
+      "title": "Done",
+      "items": [
+        {
+          "title": "Ledgers that match the chain",
+          "text": "Fee transfers and SNARK fees as the protocol computes them, nonces after a zkApp delegate update, and the previous delegate after a reorg.",
+          "links": [
+            { "label": "#175", "url": "https://github.com/o1-labs/mina-indexer/pull/175" },
+            { "label": "#201", "url": "https://github.com/o1-labs/mina-indexer/pull/201" },
+            { "label": "#205", "url": "https://github.com/o1-labs/mina-indexer/pull/205" }
+          ]
+        },
+        {
+          "title": "Protocol fields after the Mesa fork",
+          "text": "The slot within the epoch, the snarked ledger hash, and transaction slot and date ranges.",
+          "links": [
+            { "label": "#202", "url": "https://github.com/o1-labs/mina-indexer/pull/202" },
+            { "label": "#203", "url": "https://github.com/o1-labs/mina-indexer/pull/203" },
+            { "label": "#207", "url": "https://github.com/o1-labs/mina-indexer/pull/207" }
+          ]
+        },
+        {
+          "title": "No silently ignored filters",
+          "text": "Block queries refuse a filter they do not apply, instead of returning unfiltered rows.",
+          "links": [{ "label": "#204", "url": "https://github.com/o1-labs/mina-indexer/pull/204" }]
+        },
+        {
+          "title": "Flat memory and open files",
+          "text": "The witness tree drops what it can never use, count queries keep no rows, and small SST files are merged.",
+          "links": [
+            { "label": "#195", "url": "https://github.com/o1-labs/mina-indexer/pull/195" },
+            { "label": "#198", "url": "https://github.com/o1-labs/mina-indexer/pull/198" },
+            { "label": "#200", "url": "https://github.com/o1-labs/mina-indexer/pull/200" }
+          ]
+        },
+        {
+          "title": "Readiness that follows the chain",
+          "text": "Ready while at the newest published block even when the chain is slow; skipped blocks are reported.",
+          "links": [
+            { "label": "#197", "url": "https://github.com/o1-labs/mina-indexer/pull/197" },
+            { "label": "#206", "url": "https://github.com/o1-labs/mina-indexer/pull/206" }
+          ]
+        },
+        {
+          "title": "Daily checks against devnet",
+          "text": "Parity with the archive node, account state, full epoch ledgers and memory, every day."
+        },
+        {
+          "title": "One-command start",
+          "text": "Configless images per network and a weekly public database snapshot, so a cold start takes minutes."
+        }
+      ]
+    },
+    {
+      "status": "active",
+      "title": "In progress",
+      "items": [
+        {
+          "title": "Release 0.4.11 on devnet",
+          "text": "All the fixes above, with store version 0.22: a new snapshot, then a rebuild of the devnet database.",
+          "links": [{ "label": "#208", "url": "https://github.com/o1-labs/mina-indexer/pull/208" }]
+        },
+        {
+          "title": "This status page",
+          "text": "Live state, the daily check results and this roadmap in one public place."
+        }
+      ]
+    },
+    {
+      "status": "next",
+      "title": "Next",
+      "items": [
+        {
+          "title": "Every epoch ledger",
+          "text": "Answer for staking ledgers whose hash is not the staged ledger of a block; today 7 of 17 post-fork devnet ledgers have no answer."
+        },
+        {
+          "title": "Indexer or archive node?",
+          "text": "A guide to which one to use: the indexer answers fast without SQL, over the chain since the Mesa fork; the archive node keeps the full history."
+        },
+        {
+          "title": "Long memory runs",
+          "text": "Publish multi-day soak results, and cap the storage engine's write buffers."
+        }
+      ]
+    }
+  ]
+}

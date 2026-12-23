@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mina Indexer status</title>
+  <meta name="description" content="Live status, daily correctness checks and roadmap of the o1Labs Mina Indexer.">
+  <script>
+    // Apply the theme before the first paint: the stored choice, else the system preference.
+    (function () {
+      var stored = null;
+      try { stored = localStorage.getItem('theme'); } catch (e) {}
+      var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      document.documentElement.setAttribute('data-theme', stored || (dark ? 'dark' : 'light'));
+    })();
+  </script>
+  <link rel="icon" href="https://docs.minaprotocol.com/img/favicon.ico">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="hero">
+    <div class="wrap">
+      <div class="hero-bar">
+        <a class="brand" href="https://minaprotocol.com" title="Mina Protocol"><svg role="img" aria-label="Mina" fill="currentColor" height="30" viewBox="0 0 127 36" xmlns="http://www.w3.org/2000/svg"><clipPath id="mina-logo-top"><path d="m0 0h126.735v36h-126.735z"/></clipPath><g clip-path="url(#mina-logo-top)" fill="currentColor"><path d="m19.7016 35.9257c-.6628.0193-1.3078-.2159-1.803-.6574-.4951-.4414-.8029-1.0557-.8602-1.7169l-.2997-2.3514c-2.8544-.8143-4.5243-2.9286-4.9581-6.2857l-2.56904-19.81145c-.55108-.08877-1.10889-.12892-1.66699-.12-.82607-.00677-1.64917.09994-2.44626.31714v30.04571h-5.040937v-24.1514c0-3.27717 1.470037-5.59145 4.147497-6.55431v-1.55714c0-1.8 1.09325-3.0085746 2.71743-3.0085746s2.64321 1.0114246 2.90582 2.8571446l.19978 1.44286c2.9315.82 4.6442 3.17714 5.1523 7.00282l2.3749 19.0972c1.4189.2743 2.8771.2743 4.2959 0l2.3749-19.0943c.4967-3.82858 2.2293-6.18572 5.1523-7.0143l.1998-1.44285c.2626-1.83715 1.2959-2.8571457 2.9058-2.8571457s2.7174 1.2085757 2.7174 3.0085757v1.55714c2.6775.96286 4.1475 3.27714 4.1475 6.55428v24.1514h-5.0466v-30.03997c-.7971-.2172-1.6202-.32391-2.4463-.31714-.5581-.00892-1.1159.03123-1.667.12l-2.569 19.81431c-.4253 3.2971-2.1351 5.4628-4.9581 6.2857l-.2826 2.3543c-.0441.6686-.3501 1.2928-.8515 1.7369-.5013.4441-1.1575.6721-1.826.6345z"/><path d="m53.264 35.3457h-4.9525v-34.691434h4.9525zm-4.0533-.9h3.1541v-32.89143h-3.1541z"/><path d="m85.3935 35.9257c-2.1494 0-2.6403-1.9628-2.8002-2.6086l-.3711-1.6457c-3.2169-.5714-5.1808-2.6485-5.9943-6.3314l-4.6613-20.26286c-.5331-.06683-1.0698-.09928-1.6071-.09715-.8921-.01447-1.7813.10594-2.6375.35715v29.99996h-5.0466v-24.2857c0-3.14283 1.4272-5.32855 4.1475-6.3514v-1.61715c0-1.8 1.0904-3.0085702 2.7146-3.0085702 1.4015 0 2.4319.8914282 2.7574 2.3828602l.4139 1.82857c3.1398.57143 5.0238 2.58857 5.9001 6.32859l4.7526 20.2657c.535.0667 1.0737.0992 1.6128.0971.8885.0069 1.7741-.1016 2.6346-.3228v-30.000019h5.0467v25.060019c0 2.5714-1.5043 4.5886-4.1475 5.58v1.5628c0 1.8972-1.039 3.0686-2.7146 3.0686z"/><path d="m126.909 35.3457h-5.281l-2.603-10.3314h-14.638l-2.555 10.3314h-5.2805l6.8105-25.0914c.788-2.86573 2.589-4.82573 5.221-5.68287l.471-1.97143c.285-1.08572.856-2.5171448 2.657-2.5171448 1.802 0 2.375 1.4285748 2.655 2.5085748l.465 1.98c2.626.85714 4.428 2.82571 5.218 5.68857z"/></g></svg></a>
+        <nav class="social" aria-label="Mina Protocol on the web">
+          <a href="https://x.com/MinaProtocol" title="Mina Protocol on X" aria-label="Mina Protocol on X"><svg aria-hidden="true" fill="currentColor" width="18" height="18" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z"/></svg></a>
+          <a href="https://discord.gg/minaprotocol" title="Mina Protocol on Discord" aria-label="Mina Protocol on Discord"><svg aria-hidden="true" fill="currentColor" width="18" height="18" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg></a>
+          <a href="https://github.com/MinaProtocol" title="Mina Protocol on GitHub" aria-label="Mina Protocol on GitHub"><svg aria-hidden="true" fill="currentColor" width="18" height="18" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg></a>
+          <button class="theme" id="theme" type="button" aria-label="Switch between light and dark theme">◐</button>
+        </nav>
+      </div>
+      <div class="hero-main">
+        <p class="eyebrow">Mina Indexer <span class="network" id="network">devnet</span></p>
+        <h1>Fast GraphQL and REST for the Mina chain</h1>
+        <p class="lede">Blocks, transactions, accounts and ledgers since the Mesa fork, without SQL, checked against the chain every day.</p>
+        <div class="cta">
+          <a class="button primary" id="cta-graphiql" href="#">Open GraphiQL</a>
+          <a class="button" href="https://github.com/o1-labs/mina-indexer/blob/main/docs/getting-started.md">Run your own</a>
+          <a class="button" href="https://github.com/o1-labs/mina-indexer">Source on GitHub</a>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section aria-labelledby="live-h">
+      <div class="section-head">
+        <h2 id="live-h">Live</h2>
+        <span class="muted small" id="live-updated"></span>
+      </div>
+      <div class="live card">
+        <div class="live-state">
+          <span class="badge" id="ready-badge">Checking…</span>
+          <p class="muted" id="ready-text"></p>
+        </div>
+        <dl class="facts">
+          <div><dt>Best block</dt><dd id="tip-height">–</dd></div>
+          <div><dt>Block age</dt><dd id="tip-age">–</dd></div>
+          <div><dt>Version</dt><dd id="version">–</dd></div>
+          <div><dt>Store</dt><dd id="db-version">–</dd></div>
+        </dl>
+      </div>
+      <dl class="facts facts-wide card" id="summary" hidden>
+        <div><dt>Epoch</dt><dd id="s-epoch">–</dd></div>
+        <div><dt>Accounts</dt><dd id="s-accounts">–</dd></div>
+        <div><dt>zkApp accounts</dt><dd id="s-zkapps">–</dd></div>
+        <div><dt>Blocks indexed</dt><dd id="s-blocks">–</dd></div>
+        <div><dt>User commands</dt><dd id="s-commands">–</dd></div>
+        <div><dt>SNARK work</dt><dd id="s-snarks">–</dd></div>
+      </dl>
+      <p class="endpoints small">
+        <span>GraphQL <code id="ep-graphql"></code></span>
+        <span>REST <code id="ep-rest"></code></span>
+      </p>
+    </section>
+
+    <section aria-labelledby="checks-h">
+      <div class="section-head">
+        <h2 id="checks-h">Daily checks</h2>
+        <span class="muted small">Run every day against the deployed indexer</span>
+      </div>
+      <div class="checks" id="checks"></div>
+    </section>
+
+    <section aria-labelledby="roadmap-h">
+      <div class="section-head">
+        <h2 id="roadmap-h">Roadmap</h2>
+        <span class="muted small" id="roadmap-updated"></span>
+      </div>
+      <div class="roadmap" id="roadmap"></div>
+    </section>
+
+    <section aria-labelledby="releases-h">
+      <div class="section-head">
+        <h2 id="releases-h">Releases</h2>
+      </div>
+      <ul class="releases card" id="releases"><li class="muted">Loading…</li></ul>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-cols">
+      <div class="footer-col">
+        <h2 class="footer-heading">Mina Indexer</h2>
+        <div id="footer-indexer"></div>
+      </div>
+      <div class="footer-col">
+        <h2 class="footer-heading">Mina</h2>
+        <a href="https://minaprotocol.com">Mina Protocol</a>
+        <a href="https://www.minafoundation.com">Mina Foundation</a>
+        <a href="https://docs.minaprotocol.com">Documentation</a>
+        <a href="https://forums.minaprotocol.com">Forums</a>
+      </div>
+      <div class="footer-col">
+        <h2 class="footer-heading">Community</h2>
+        <a href="https://x.com/MinaProtocol">X</a>
+        <a href="https://discord.gg/minaprotocol">Discord</a>
+        <a href="https://github.com/MinaProtocol">GitHub</a>
+      </div>
+    </div>
+    <div class="wrap footer-bottom small">
+      <a class="brand" href="https://minaprotocol.com" title="Mina Protocol"><svg role="img" aria-label="Mina" fill="currentColor" height="20" viewBox="0 0 127 36" xmlns="http://www.w3.org/2000/svg"><clipPath id="mina-logo-foot"><path d="m0 0h126.735v36h-126.735z"/></clipPath><g clip-path="url(#mina-logo-foot)" fill="currentColor"><path d="m19.7016 35.9257c-.6628.0193-1.3078-.2159-1.803-.6574-.4951-.4414-.8029-1.0557-.8602-1.7169l-.2997-2.3514c-2.8544-.8143-4.5243-2.9286-4.9581-6.2857l-2.56904-19.81145c-.55108-.08877-1.10889-.12892-1.66699-.12-.82607-.00677-1.64917.09994-2.44626.31714v30.04571h-5.040937v-24.1514c0-3.27717 1.470037-5.59145 4.147497-6.55431v-1.55714c0-1.8 1.09325-3.0085746 2.71743-3.0085746s2.64321 1.0114246 2.90582 2.8571446l.19978 1.44286c2.9315.82 4.6442 3.17714 5.1523 7.00282l2.3749 19.0972c1.4189.2743 2.8771.2743 4.2959 0l2.3749-19.0943c.4967-3.82858 2.2293-6.18572 5.1523-7.0143l.1998-1.44285c.2626-1.83715 1.2959-2.8571457 2.9058-2.8571457s2.7174 1.2085757 2.7174 3.0085757v1.55714c2.6775.96286 4.1475 3.27714 4.1475 6.55428v24.1514h-5.0466v-30.03997c-.7971-.2172-1.6202-.32391-2.4463-.31714-.5581-.00892-1.1159.03123-1.667.12l-2.569 19.81431c-.4253 3.2971-2.1351 5.4628-4.9581 6.2857l-.2826 2.3543c-.0441.6686-.3501 1.2928-.8515 1.7369-.5013.4441-1.1575.6721-1.826.6345z"/><path d="m53.264 35.3457h-4.9525v-34.691434h4.9525zm-4.0533-.9h3.1541v-32.89143h-3.1541z"/><path d="m85.3935 35.9257c-2.1494 0-2.6403-1.9628-2.8002-2.6086l-.3711-1.6457c-3.2169-.5714-5.1808-2.6485-5.9943-6.3314l-4.6613-20.26286c-.5331-.06683-1.0698-.09928-1.6071-.09715-.8921-.01447-1.7813.10594-2.6375.35715v29.99996h-5.0466v-24.2857c0-3.14283 1.4272-5.32855 4.1475-6.3514v-1.61715c0-1.8 1.0904-3.0085702 2.7146-3.0085702 1.4015 0 2.4319.8914282 2.7574 2.3828602l.4139 1.82857c3.1398.57143 5.0238 2.58857 5.9001 6.32859l4.7526 20.2657c.535.0667 1.0737.0992 1.6128.0971.8885.0069 1.7741-.1016 2.6346-.3228v-30.000019h5.0467v25.060019c0 2.5714-1.5043 4.5886-4.1475 5.58v1.5628c0 1.8972-1.039 3.0686-2.7146 3.0686z"/><path d="m126.909 35.3457h-5.281l-2.603-10.3314h-14.638l-2.555 10.3314h-5.2805l6.8105-25.0914c.788-2.86573 2.589-4.82573 5.221-5.68287l.471-1.97143c.285-1.08572.856-2.5171448 2.657-2.5171448 1.802 0 2.375 1.4285748 2.655 2.5085748l.465 1.98c2.626.85714 4.428 2.82571 5.218 5.68857z"/></g></svg></a>
+      <span>Open source, maintained by o1Labs for the Mina community.</span>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
