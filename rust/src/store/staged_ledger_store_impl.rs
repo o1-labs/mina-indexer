@@ -857,7 +857,10 @@ fn is_genesis_prev_state_hash(state_hash: &StateHash) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mina_blocks::v2::ZkappAccount;
+    use crate::{
+        ledger::diff::token::{TokenDiff, TokenDiffType},
+        mina_blocks::v2::ZkappAccount,
+    };
     use tempfile::TempDir;
 
     fn account(pk: &str, token: &TokenAddress, zkapp: bool) -> anyhow::Result<Account> {
@@ -910,9 +913,60 @@ mod tests {
 
         assert_eq!(store.get_num_accounts()?, Some(4));
         assert_eq!(store.get_num_mina_accounts()?, Some(2));
-        assert_eq!(store.get_token_holders_num(&mina)?, Some(2));
+        // kept: the holder count is the next free holder index (see below)
+        assert_eq!(store.get_token_holders_num(&mina)?, Some(4));
         assert_eq!(store.get_num_zkapp_accounts()?, Some(2));
         assert_eq!(store.get_num_mina_zkapp_accounts()?, Some(1));
+        Ok(())
+    }
+
+    /// The MINA holder count is also the index the next new MINA token holder
+    /// gets. The recount must not lower it below an index in use: the next
+    /// holder would get that index too and overwrite the holder there, and
+    /// every later diff of the overwritten holder fails.
+    #[test]
+    fn recount_keeps_the_mina_holder_indexes_in_use() -> anyhow::Result<()> {
+        let dir = TempDir::new()?;
+        let store = IndexerStore::new(dir.path(), true)?;
+
+        let mina = TokenAddress::default();
+        let pk0 = PublicKey::new("B62qqmveaSLtpcfNeaF9KsEvLyjsoKvnfaHy4LHyApihPVzR3qDNNEG")?;
+        let pk1 = PublicKey::new("B62qjoDXHMPZx8AACUrdaKVyDcn7uxbym1kxodgMXztn6iJC2yqEKbs")?;
+
+        let mut ledger = Ledger::new();
+        ledger.insert_account(account(&pk0.0, &mina, false)?, &mina);
+        ledger.insert_account(account(&pk1.0, &mina, false)?, &mina);
+        let state_hash = StateHash::new(DEVNET_GENESIS_PREV_STATE_HASH)?;
+        store.add_genesis_ledger(&state_hash, &ledger, 1, None)?;
+
+        // applying a block sets the MINA token, without an owner
+        store.set_token(&Token::mina_with_supply(1))?;
+
+        let supply = |pk: &PublicKey| TokenDiff {
+            public_key: pk.to_owned(),
+            token: mina.to_owned(),
+            diff: TokenDiffType::Supply(1),
+        };
+
+        // a MINA diff of an account the ledger counts gets a holder index
+        // past the count of MINA accounts
+        store.apply_token_diff(&state_hash, &supply(&pk0))?;
+        let index0 = store.get_token_holder_index(&mina, &pk0)?.unwrap();
+        assert!(index0 >= store.get_num_mina_accounts()?.unwrap());
+
+        store.recount_best_ledger_accounts()?;
+
+        // the next holder gets an index of its own
+        store.apply_token_diff(&state_hash, &supply(&pk1))?;
+        let index1 = store.get_token_holder_index(&mina, &pk1)?.unwrap();
+        assert_ne!(index1, index0);
+
+        // and both holders keep theirs
+        store.apply_token_diff(&state_hash, &supply(&pk0))?;
+        for (pk, index) in [(&pk0, index0), (&pk1, index1)] {
+            let holder = store.get_token_holder(&mina, index)?.unwrap();
+            assert_eq!(holder.public_key, *pk);
+        }
         Ok(())
     }
 }
