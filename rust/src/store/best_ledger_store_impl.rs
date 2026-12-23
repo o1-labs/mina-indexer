@@ -669,7 +669,13 @@ impl BestLedgerStore for IndexerStore {
             self.get_num_zkapp_accounts()?.unwrap_or_default(),
             self.get_num_mina_zkapp_accounts()?.unwrap_or_default(),
         );
-        let after = (all, mina, mina, zkapp, mina_zkapp);
+
+        // the MINA holder count is also the index the next new MINA token
+        // holder gets, and token diffs give holders of MINA accounts the
+        // ledger already counts their own index: lowering it to the account
+        // count would give an index in use to the next holder
+        let holders = before.2.max(mina);
+        let after = (all, mina, holders, zkapp, mina_zkapp);
         if before == after {
             return Ok(false);
         }
@@ -680,7 +686,7 @@ impl BestLedgerStore for IndexerStore {
         );
         self.set_num_accounts(all)?;
         self.set_num_mina_accounts(mina)?;
-        self.set_mina_token_holders_num(mina)?;
+        self.set_mina_token_holders_num(holders)?;
         self.set_num_zkapp_accounts(zkapp)?;
         self.set_num_mina_zkapp_accounts(mina_zkapp)?;
         Ok(true)
