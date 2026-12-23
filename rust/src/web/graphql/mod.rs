@@ -3,6 +3,7 @@
 mod block;
 mod date_time;
 mod long;
+mod nesting;
 mod pk;
 mod timing;
 mod txn;
@@ -119,6 +120,9 @@ pub fn build_schema(
     disable_introspection: bool,
 ) -> Schema<Root, EmptyMutation, EmptySubscription> {
     let mut builder = Schema::build(Root::default(), EmptyMutation, EmptySubscription).data(store);
+
+    // always on: the parser has no nesting limit for values (see nesting.rs)
+    builder = builder.extension(nesting::NestingLimit);
     if max_depth > 0 {
         builder = builder.limit_depth(max_depth);
     }
@@ -227,6 +231,62 @@ mod tests {
             shallow.errors.is_empty(),
             "shallow query should pass, got: {:?}",
             shallow.errors
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_a_deeply_nested_value_without_parsing_it() {
+        let dir = TempDir::new().unwrap();
+        let store = Arc::new(IndexerStore::new(dir.path(), true).unwrap());
+        let schema = build_schema(store, 0, 0, 0, false);
+
+        // a deeply nested list value is refused before it is parsed
+        let n = 10_000;
+        let deep = format!(
+            "{{ blocks(query: {{ stateHash: {}\"x\"{} }}) {{ stateHash }} }}",
+            "[".repeat(n),
+            "]".repeat(n)
+        );
+        let resp = schema.execute(deep).await;
+        assert_eq!(resp.errors.len(), 1, "{:?}", resp.errors);
+        assert!(
+            resp.errors[0].message.contains("nested deeper than"),
+            "{:?}",
+            resp.errors
+        );
+
+        // the grammar itself recurses on selection sets: their depth limit
+        // comes after parsing
+        let n = 50_000;
+        let deep = format!("{{ {}b{} }}", "a { ".repeat(n), " }".repeat(n));
+        let resp = schema.execute(deep).await;
+        assert_eq!(resp.errors.len(), 1, "{:?}", resp.errors);
+        assert!(
+            resp.errors[0].message.contains("nested deeper than"),
+            "{:?}",
+            resp.errors
+        );
+
+        // brackets in a comment, and nesting up to the limit, are parsed as
+        // before
+        let ok = format!(
+            "{{ __typename # {}\n }}",
+            "[".repeat(nesting::MAX_QUERY_NESTING * 2)
+        );
+        let resp = schema.execute(ok).await;
+        assert!(resp.errors.is_empty(), "{:?}", resp.errors);
+        let at_limit = format!(
+            "query($v: {}Int{}) {{ __typename }}",
+            "[".repeat(nesting::MAX_QUERY_NESTING - 1),
+            "]".repeat(nesting::MAX_QUERY_NESTING - 1)
+        );
+        let resp = schema.execute(at_limit).await;
+        assert!(
+            resp.errors
+                .iter()
+                .all(|e| !e.message.contains("nested deeper than")),
+            "{:?}",
+            resp.errors
         );
     }
 
