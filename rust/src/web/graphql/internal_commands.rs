@@ -792,7 +792,9 @@ fn recipient_query_handler(
 }
 
 fn block_out_of_bounds(blockchain_length: u32, query: &InternalCommandQueryInput) -> bool {
-    (query.block_height == Some(blockchain_length))
+    query
+        .block_height
+        .is_some_and(|height| blockchain_length != height)
         || query
             .block_height_gt
             .is_some_and(|gt| blockchain_length <= gt)
@@ -869,6 +871,17 @@ mod tests {
             ..Default::default()
         };
         assert!(block_out_of_bounds(100, &query));
+    }
+
+    #[test]
+    fn test_block_height_in_and_out_of_bounds() {
+        let query = InternalCommandQueryInput {
+            block_height: Some(75),
+            ..Default::default()
+        };
+        assert!(!block_out_of_bounds(75, &query));
+        assert!(block_out_of_bounds(74, &query));
+        assert!(block_out_of_bounds(76, &query));
     }
 
     #[test]

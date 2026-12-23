@@ -1,6 +1,6 @@
 //! `internalCommands` answers from one of four handlers, chosen by the shape
-//! of the filter: one block, a height range, a recipient, or the default
-//! scan. Each must page, order and count the same rows.
+//! of the filter: one block, a height or height range, a recipient, or the
+//! default scan. Each must page, order and count the same rows.
 
 use super::counts::{data, schema, IndexerSchema};
 use async_graphql::{Request, Variables};
@@ -75,6 +75,8 @@ async fn each_handler_pages_orders_and_counts_the_same_rows() -> anyhow::Result<
         json!({ "blockStateHash": { "stateHash": all[0]["stateHash"] } }),
         // a height range
         json!({ "blockHeightGt": lowest, "blockHeightLte": highest - 1 }),
+        // one height
+        json!({ "blockHeight": all_heights[all_heights.len() / 2] }),
         // a recipient
         json!({ "recipient": all[0]["recipient"] }),
     ];
