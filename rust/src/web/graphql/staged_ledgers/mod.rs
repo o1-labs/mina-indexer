@@ -98,12 +98,12 @@ impl StagedLedgerQueryRoot {
     ) -> Result<Option<Vec<StagedLedgerAccount>>> {
         let limit = limit.min(crate::constants::GRAPHQL_MAX_PAGE_SIZE);
         let db = db(ctx);
-        let token = query
-            .as_ref()
-            .map_or(TokenAddress::default(), |q| match q.token.to_owned() {
-                Some(token) => TokenAddress::new(token).expect("valid token address"),
-                None => TokenAddress::default(),
-            });
+        let token = match query.as_ref().and_then(|q| q.token.as_ref()) {
+            Some(token) => TokenAddress::new(token).ok_or_else(|| {
+                async_graphql::Error::new(format!("Invalid token address: {token}"))
+            })?,
+            None => TokenAddress::default(),
+        };
 
         // pk staged account query
         if let Some(pk) = query.as_ref().and_then(|q| q.public_key.as_ref()) {

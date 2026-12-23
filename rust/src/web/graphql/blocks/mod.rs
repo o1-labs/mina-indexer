@@ -48,10 +48,7 @@ impl BlocksQueryRoot {
                 .as_ref()
                 .and_then(|ps| ps.consensus_state.as_ref().and_then(|cs| cs.epoch))
         });
-        let genesis_state_hash = query
-            .as_ref()
-            .and_then(|q| q.genesis_state_hash.clone())
-            .map(Into::into);
+        let genesis_state_hash = genesis_state_hash(query.as_ref())?;
 
         // no query filters => get the best block
         if query.is_none() {
@@ -209,10 +206,7 @@ fn blocks_dispatch(
             .as_ref()
             .and_then(|ps| ps.consensus_state.as_ref().and_then(|cs| cs.epoch))
     });
-    let genesis_state_hash = query
-        .as_ref()
-        .and_then(|q| q.genesis_state_hash.clone())
-        .map(Into::into);
+    let genesis_state_hash = genesis_state_hash(query.as_ref())?;
 
     let counts = get_counts(db, epoch, genesis_state_hash.as_ref())?;
 
@@ -1010,6 +1004,18 @@ fn precomputed_matches_query(
     } else {
         None
     }
+}
+
+/// The genesis state hash a block query names, refused unless it is one
+fn genesis_state_hash(query: Option<&BlockQueryInput>) -> Result<Option<StateHash>> {
+    query
+        .and_then(|q| q.genesis_state_hash.as_ref())
+        .map(|hash| {
+            StateHash::new(hash).map_err(|_| {
+                async_graphql::Error::new(format!("Invalid genesis state hash: {hash}"))
+            })
+        })
+        .transpose()
 }
 
 pub fn get_counts(
