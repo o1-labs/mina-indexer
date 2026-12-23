@@ -367,8 +367,8 @@ fn blocks_dispatch(
             query.as_ref().and_then(|q| q.block_height_lt),
             query.as_ref().and_then(|q| q.block_height_lte),
         ) {
-            (Some(lt), Some(lte)) => std::cmp::min(lte, lt - 1),
-            (Some(lt), None) => lt - 1,
+            (Some(lt), Some(lte)) => std::cmp::min(lte, lt.saturating_sub(1)),
+            (Some(lt), None) => lt.saturating_sub(1),
             (None, Some(lte)) => lte,
             (None, None) => u32::MAX,
         };
@@ -437,16 +437,16 @@ fn blocks_dispatch(
                 ..
             } = query.as_ref().expect("query will contain a value");
             let min_bound = match (*block_height_gte, *block_height_gt) {
-                (Some(gte), Some(gt)) => std::cmp::max(gte, gt + 1),
+                (Some(gte), Some(gt)) => std::cmp::max(gte, gt.saturating_add(1)),
                 (Some(gte), None) => gte,
-                (None, Some(gt)) => gt + 1,
+                (None, Some(gt)) => gt.saturating_add(1),
                 (None, None) => 1,
             };
 
             let max_bound = match (*block_height_lte, *block_height_lt) {
-                (Some(lte), Some(lt)) => std::cmp::min(lte, lt - 1),
+                (Some(lte), Some(lt)) => std::cmp::min(lte, lt.saturating_sub(1)),
                 (Some(lte), None) => lte,
-                (None, Some(lt)) => lt - 1,
+                (None, Some(lt)) => lt.saturating_sub(1),
                 (None, None) => db.get_best_block_height()?.unwrap(),
             };
             (min_bound, max_bound)
@@ -454,7 +454,7 @@ fn blocks_dispatch(
 
         // min/max block height BE bytes & iterator mode
         let start = min.to_be_bytes();
-        let end = (max + 1).to_be_bytes();
+        let end = max.saturating_add(1).to_be_bytes();
         let mode = match sort_by {
             BlockHeightAsc => From(&start, Forward),
             _ => From(&end, Reverse),
@@ -521,16 +521,16 @@ fn blocks_dispatch(
                 .as_ref()
                 .expect("consensus will have a value");
             let min_bound = match (*slot_since_genesis_gte, *slot_since_genesis_gt) {
-                (Some(gte), Some(gt)) => std::cmp::max(gte, gt + 1),
+                (Some(gte), Some(gt)) => std::cmp::max(gte, gt.saturating_add(1)),
                 (Some(gte), None) => gte,
-                (None, Some(gt)) => gt + 1,
+                (None, Some(gt)) => gt.saturating_add(1),
                 (None, None) => 0,
             };
 
             let max_bound = match (*slot_since_genesis_lte, *slot_since_genesis_lt) {
-                (Some(lte), Some(lt)) => std::cmp::min(lte, lt - 1),
+                (Some(lte), Some(lt)) => std::cmp::min(lte, lt.saturating_sub(1)),
                 (Some(lte), None) => lte,
-                (None, Some(lt)) => lt - 1,
+                (None, Some(lt)) => lt.saturating_sub(1),
                 (None, None) => db.get_best_block_global_slot()?.unwrap(),
             };
             (min_bound, max_bound)
@@ -538,7 +538,7 @@ fn blocks_dispatch(
 
         // min/max global slot BE bytes & iterator mode
         let start = min.to_be_bytes();
-        let end = (max + 1).to_be_bytes();
+        let end = max.saturating_add(1).to_be_bytes();
         let mode = match sort_by {
             GlobalSlotAsc => From(&start, Forward),
             _ => From(&end, Reverse),

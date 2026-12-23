@@ -421,25 +421,31 @@ fn snarks_dispatch(
                 ..
             } = query.as_ref().expect("query will contain a value");
             let min_bound = match (*block_height_gte, *block_height_gt) {
-                (Some(gte), Some(gt)) => std::cmp::max(gte, gt + 1),
+                (Some(gte), Some(gt)) => std::cmp::max(gte, gt.saturating_add(1)),
                 (Some(gte), None) => gte,
-                (None, Some(gt)) => gt + 1,
+                (None, Some(gt)) => gt.saturating_add(1),
                 (None, None) => 1,
             };
 
+            // no block is above the best block: the bounds a query gives can be
+            // as high as u32::MAX
+            let best_height = db.get_best_block_height()?.unwrap_or_default();
             let max_bound = match (*block_height_lte, *block_height_lt) {
-                (Some(lte), Some(lt)) => std::cmp::min(lte, lt - 1),
+                (Some(lte), Some(lt)) => std::cmp::min(lte, lt.saturating_sub(1)),
                 (Some(lte), None) => lte,
-                (None, Some(lt)) => lt - 1,
-                (None, None) => db.get_best_block_height()?.unwrap(),
+                (None, Some(lt)) => lt.saturating_sub(1),
+                (None, None) => best_height,
             };
-            (min_bound, max_bound)
+            (min_bound, max_bound.min(best_height))
         };
 
-        let mut block_heights: Vec<u32> = (min..=max).collect();
-        if sort_by == SnarkSortByInput::BlockHeightDesc {
-            block_heights.reverse()
-        }
+        // walk the heights in order, one at a time
+        let block_heights: Box<dyn Iterator<Item = u32>> =
+            if sort_by == SnarkSortByInput::BlockHeightDesc {
+                Box::new((min..=max).rev())
+            } else {
+                Box::new(min..=max)
+            };
 
         let mut skipped = 0;
         'outer: for height in block_heights {
