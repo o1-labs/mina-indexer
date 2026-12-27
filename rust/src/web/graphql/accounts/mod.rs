@@ -262,12 +262,12 @@ impl AccountQueryRoot {
         let sort_by = sort_by.unwrap_or_default();
 
         // query or default token
-        let token = query
-            .as_ref()
-            .map_or(TokenAddress::default(), |q| match q.token.as_ref() {
-                Some(token) => TokenAddress::new(token).expect("valid token address"),
-                None => TokenAddress::default(),
-            });
+        let token = match query.as_ref().and_then(|q| q.token.as_ref()) {
+            Some(token) => TokenAddress::new(token).ok_or_else(|| {
+                async_graphql::Error::new(format!("Invalid token address: {token}"))
+            })?,
+            None => TokenAddress::default(),
+        };
 
         // public key query handler
         if let Some(public_key) = query.as_ref().and_then(|q| q.public_key.as_ref()) {
