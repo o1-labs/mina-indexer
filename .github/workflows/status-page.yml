@@ -1,0 +1,57 @@
+# Build the status page image (status/) and push it to the GitHub Container
+# Registry: ghcr.io/<owner>/mina-indexer-status:<date>-<sha>.
+# Pull requests build it without pushing. Deploying is a tag + digest bump in
+# o1-labs/gitops-infrastructure (status/README.md).
+# Auth uses the built-in GITHUB_TOKEN (packages: write) — no extra secrets.
+name: Status page
+
+on:
+  push:
+    branches: [main]
+    paths: ["status/**", ".github/workflows/status-page.yml"]
+  pull_request:
+    branches: [main]
+    paths: ["status/**", ".github/workflows/status-page.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/mina-indexer-status
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the JSON data
+        run: for f in status/data/*.json; do jq empty "$f"; done
+
+      - name: Tag
+        id: tag
+        run: echo "tag=$(date -u +%Y%m%d)-$(git rev-parse --short=8 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        run: docker login ghcr.io -u "${{ github.actor }}" --password-stdin <<<"${{ secrets.GITHUB_TOKEN }}"
+
+      - name: Build
+        run: docker build -t "$IMAGE:${{ steps.tag.outputs.tag }}" status/
+
+      - name: Smoke test
+        run: |
+          docker run -d --name status -p 8080:8080 "$IMAGE:${{ steps.tag.outputs.tag }}"
+          for _ in $(seq 1 20); do curl -fs http://127.0.0.1:8080/ >/dev/null && break; sleep 1; done
+          for path in / /app.js /style.css /data/config.json /data/roadmap.json; do
+            curl -fsS -o /dev/null "http://127.0.0.1:8080$path"
+          done
+          docker rm -f status
+
+      - name: Push
+        if: github.event_name != 'pull_request'
+        run: |
+          docker push "$IMAGE:${{ steps.tag.outputs.tag }}"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:${{ steps.tag.outputs.tag }}")"
+          echo "Pushed \`$IMAGE:${{ steps.tag.outputs.tag }}\` (\`${digest#*@}\`)" >> "$GITHUB_STEP_SUMMARY"

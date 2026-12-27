@@ -14,6 +14,8 @@
   ([`ops/dr/`](../ops/dr/)), restore procedures, and the failover playbook.
 - [releasing.md](releasing.md) — the release process: rc tag, devnet check, final tag
   and release page.
+- [../status/README.md](../status/README.md) — the public status page: live state,
+  daily check results and roadmap.
 - [../ops/README.md](../ops/README.md) — the turnkey per-network configless OCI images
   (mainnet / devnet).
 - [../ops/OBSERVABILITY.md](../ops/OBSERVABILITY.md) — Prometheus metrics, structured
