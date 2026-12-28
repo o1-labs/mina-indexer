@@ -5,6 +5,8 @@
 - [getting-started.md](getting-started.md) — run one (or use the public devnet
   endpoint), gate on readiness, make your first GraphQL/REST query, and reach for a
   typed client. The five-minute path.
+- [indexer-and-archive-node.md](indexer-and-archive-node.md) — how the indexer and
+  the archive node differ, and which one to use.
 
 ## Operating & deploying
 
