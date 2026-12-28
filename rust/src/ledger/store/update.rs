@@ -613,12 +613,14 @@ use std::collections::HashMap;
 /// - **apply** adds credits before subtracting debits (`debits_first = false`),
 ///   or a debit that a same-block payment funds underflows to zero (see PR
 ///   #85).
-/// - **unapply** is the exact inverse: it must reverse the debits (adding them
-///   back) before reversing the credits (subtracting them) (`debits_first =
-///   true`). Subtracting a large credit first saturates at zero and permanently
-///   loses the balance above it -- the bug behind issue #86.
+/// - **unapply** is the exact inverse: it folds the apply order backwards, so
+///   it reverses the debits (adding them back) before reversing the credits
+///   (subtracting them) (`debits_first = true`). Subtracting a large credit
+///   first saturates at zero and permanently loses the balance above it -- the
+///   bug behind issue #86. Backwards also undoes the nonce writes last to
+///   first, which leaves the nonce the account had before the block.
 ///
-/// See [AccountDiff::is_debit].
+/// See [AccountDiff::applies_after_credits].
 fn aggregate_token_account_diffs(
     account_diffs: Vec<AccountDiff>,
     debits_first: bool,
@@ -637,9 +639,14 @@ fn aggregate_token_account_diffs(
         }
     }
 
-    // Stable sort keeps the relative order within the credit and debit groups.
+    // Stable sort keeps the block order within both groups. Unapply undoes the
+    // apply order backwards, so the nonce writes are undone last to first.
     for diffs in token_account_diffs.values_mut() {
-        diffs.sort_by_key(|diff| diff.is_debit() != debits_first);
+        diffs.sort_by_key(AccountDiff::applies_after_credits);
+
+        if debits_first {
+            diffs.reverse();
+        }
     }
 
     token_account_diffs
@@ -835,5 +842,96 @@ mod tests {
             Some(&Account::empty(pk(), TokenAddress::default(), false)),
         );
         assert_eq!(paid, before);
+    }
+
+    /// Devnet block 582761. One account sends a payment (nonce 0), then pays
+    /// the fee of two zkApp commands (nonces 1 and 2). The block states the
+    /// account's nonce as 3 after it.
+    fn block_582761() -> (PublicKey, Vec<AccountDiff>, StateHash) {
+        use crate::{
+            block::precomputed::{CurrencyEncoding, PcbVersion, PrecomputedBlock},
+            ledger::diff::LedgerDiff,
+        };
+
+        let path = std::path::PathBuf::from(
+            "./tests/data/devnet/devnet-582761-3NKxDDJ1k3nEH1anCESjpqsesQpAkRboTDPkWnYhLkRFVuDt4S52.json",
+        );
+        let block =
+            PrecomputedBlock::parse_file(&path, PcbVersion::V2(CurrencyEncoding::DecimalMina))
+                .expect("block 582761");
+        let diff = LedgerDiff::from_precomputed(&block);
+
+        (
+            "B62qqmr8FEH2vARR3xF7zhtnnP8Qk89r7a6Df1tzg2Ujqxaw6XJrRSx".into(),
+            diff.account_diffs.into_iter().flatten().collect(),
+            diff.state_hash,
+        )
+    }
+
+    /// The nonce and balance part of the per-diff unapply in [unapply_updates]
+    fn unapply_diff(account: Account, diff: &AccountDiff) -> Account {
+        use AccountDiff::*;
+
+        match diff {
+            Payment(diff)
+            | FeeTransfer(diff)
+            | FeeTransferViaCoinbase(diff)
+            | ZkappPayment(ZkappPaymentDiff::Payment { payment: diff, .. }) => {
+                account.payment_unapply(diff)
+            }
+            Delegation(diff) => account.delegation_unapply(diff),
+            FailedTransactionNonce(diff) => account.failed_transaction_unapply(diff),
+            ZkappPayment(ZkappPaymentDiff::IncrementNonce(_)) | ZkappIncrementNonce(_) => {
+                account.zkapp_nonce_unapply()
+            }
+            ZkappFeePayerNonce(diff) => account.zkapp_fee_payer_nonce_unapply(diff),
+            _ => account,
+        }
+    }
+
+    /// An account's nonce writes are applied in block order, even when a
+    /// payment's debit sets the nonce and later zkApp fee payer updates set it
+    /// again. Credits-first moved the payment after them and put the nonce
+    /// back to 1.
+    #[test]
+    fn apply_keeps_the_block_order_of_nonce_writes() {
+        let (fee_payer, diffs, state_hash) = block_582761();
+        let key = (fee_payer.clone(), TokenAddress::default());
+        let before = Account {
+            nonce: Some(Nonce(0)),
+            balance: Amount(100_000_000_000),
+            ..Account::empty(fee_payer, TokenAddress::default(), false)
+        };
+
+        let applied = aggregate_token_account_diffs(diffs, false)[&key]
+            .iter()
+            .fold(before, |account, diff| {
+                account.apply_account_diff(diff, &state_hash)
+            });
+
+        assert_eq!(applied.nonce, Some(Nonce(3)), "the block states nonce 3");
+    }
+
+    /// Unapply undoes the nonce writes in reverse block order, so the account
+    /// gets back the nonce it had before the block
+    #[test]
+    fn unapply_reverses_the_block_order_of_nonce_writes() {
+        let (fee_payer, diffs, _) = block_582761();
+        let key = (fee_payer.clone(), TokenAddress::default());
+        let applied = Account {
+            nonce: Some(Nonce(3)),
+            balance: Amount(100_000_000_000),
+            ..Account::empty(fee_payer, TokenAddress::default(), false)
+        };
+
+        let unapplied = aggregate_token_account_diffs(diffs, true)[&key]
+            .iter()
+            .fold(applied, unapply_diff);
+
+        assert_eq!(
+            unapplied.nonce,
+            Some(Nonce(0)),
+            "the nonce before the block"
+        );
     }
 }

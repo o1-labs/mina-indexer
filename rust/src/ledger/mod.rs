@@ -160,7 +160,7 @@ impl Ledger {
         // arriving before the payment that funds it silently loses the
         // difference. See [AccountDiff::is_debit].
         let mut acct_diffs: Vec<&AccountDiff> = diff.account_diffs.iter().flatten().collect();
-        acct_diffs.sort_by_key(|acct_diff| acct_diff.is_debit());
+        acct_diffs.sort_by_key(|acct_diff| acct_diff.applies_after_credits());
 
         for acct_diff in acct_diffs {
             self._apply_account_diff(acct_diff, &diff.state_hash)?;
@@ -555,6 +555,51 @@ mod tests {
         let account_after = ledger.accounts.get(&public_key).expect("account get");
 
         account_accessed.assert_eq_account(account_after, "");
+        Ok(())
+    }
+
+    /// Devnet block 582761: one account sends a payment (nonce 0), then pays
+    /// the fee of two zkApp commands (nonces 1 and 2). The block states the
+    /// account's nonce as 3 after it. Every way of applying a block's diffs to
+    /// an account keeps the nonce writes in block order.
+    #[test]
+    fn nonce_writes_apply_in_block_order() -> anyhow::Result<()> {
+        use crate::block::precomputed::{CurrencyEncoding, PcbVersion, PrecomputedBlock};
+
+        let path = std::path::PathBuf::from(
+            "./tests/data/devnet/devnet-582761-3NKxDDJ1k3nEH1anCESjpqsesQpAkRboTDPkWnYhLkRFVuDt4S52.json",
+        );
+        let block =
+            PrecomputedBlock::parse_file(&path, PcbVersion::V2(CurrencyEncoding::DecimalMina))?;
+        let diff = LedgerDiff::from_precomputed(&block);
+
+        let fee_payer: PublicKey = "B62qqmr8FEH2vARR3xF7zhtnnP8Qk89r7a6Df1tzg2Ujqxaw6XJrRSx".into();
+        let token = TokenAddress::default();
+        let before = Account {
+            nonce: Some(Nonce(0)),
+            balance: Amount(100_000_000_000),
+            ..Account::empty(fee_payer.clone(), token.clone(), false)
+        };
+
+        // the whole ledger
+        let mut ledger = Ledger::default();
+        ledger.insert_account(before.clone(), &token);
+        let ledger = ledger.apply_diff(&diff)?;
+        let applied = ledger
+            .get_token_ledger(&token)
+            .and_then(|token_ledger| token_ledger.accounts.get(&fee_payer))
+            .expect("fee payer");
+        assert_eq!(applied.nonce, Some(Nonce(3)), "ledger");
+
+        // one account
+        let applied = before.clone().apply_ledger_diff(&diff);
+        assert_eq!(applied.nonce, Some(Nonce(3)), "account");
+
+        // one account, reconstructed
+        let applied =
+            Account::reconstruct_step(Some(before), &fee_payer, &token, &diff).expect("fee payer");
+        assert_eq!(applied.nonce, Some(Nonce(3)), "reconstruction");
+
         Ok(())
     }
 }

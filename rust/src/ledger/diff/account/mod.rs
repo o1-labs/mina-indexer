@@ -425,6 +425,35 @@ impl AccountDiff {
         }
     }
 
+    /// Whether applying this diff sets the account's nonce.
+    pub fn writes_nonce(&self) -> bool {
+        match self {
+            Self::Payment(diff)
+            | Self::FeeTransfer(diff)
+            | Self::FeeTransferViaCoinbase(diff)
+            | Self::ZkappPayment(ZkappPaymentDiff::Payment { payment: diff, .. }) => {
+                matches!(diff.update_type, UpdateType::Debit(Some(_)))
+            }
+            Self::Delegation(diff) => diff.nonce.is_some(),
+            Self::FailedTransactionNonce(_)
+            | Self::ZkappPayment(ZkappPaymentDiff::IncrementNonce(_))
+            | Self::ZkappIncrementNonce(_)
+            | Self::ZkappFeePayerNonce(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether this diff is applied after the account's credits.
+    ///
+    /// Debits go after the credits, see [Self::is_debit]. A signed command's
+    /// debit also sets the nonce, so every other diff that sets the nonce goes
+    /// with the debits: they keep their block order among each other and the
+    /// last one in the block leaves the account's nonce. None of them changes
+    /// the balance.
+    pub fn applies_after_credits(&self) -> bool {
+        self.is_debit() || self.writes_nonce()
+    }
+
     pub fn amount(&self) -> i64 {
         match self {
             Self::Delegation(_) | Self::FailedTransactionNonce(_) => 0,

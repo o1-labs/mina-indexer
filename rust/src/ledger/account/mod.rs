@@ -648,7 +648,7 @@ impl Account {
         // Credits first, for the same reason as [Ledger::_apply_diff]: these are
         // not in the order the protocol applied them, and a debit landing ahead
         // of the payment that funds it saturates the balance at zero.
-        acct_diffs.sort_by_key(|acct_diff| acct_diff.is_debit());
+        acct_diffs.sort_by_key(|acct_diff| acct_diff.applies_after_credits());
 
         for acct_diff in acct_diffs {
             acct = acct.apply_account_diff(acct_diff, &diff.state_hash);
@@ -690,7 +690,7 @@ impl Account {
             return base;
         }
 
-        acct_diffs.sort_by_key(|acct_diff| acct_diff.is_debit());
+        acct_diffs.sort_by_key(|acct_diff| acct_diff.applies_after_credits());
 
         let mut acct = base.unwrap_or_else(|| {
             // Created here: the first (credits-first) diff creates the account with
