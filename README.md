@@ -2,7 +2,7 @@
 
 Constructs and serves indices of the Mina blockchain via GraphQL.
 
-![Build Badge](https://badge.buildkite.com/c2da30c5a1deb1ff6e0ca09c5ec33f7bd0a5b57ea35df4fc15.svg)
+[![Tests](https://github.com/o1-labs/mina-indexer/actions/workflows/test.yml/badge.svg)](https://github.com/o1-labs/mina-indexer/actions/workflows/test.yml)
 ![LICENCE Badge](https://img.shields.io/badge/license-APACHE-blue.svg)
 
 The Mina Indexer uses precomputed blocks (logged by a Mina node) as the source
@@ -10,7 +10,24 @@ of truth for the blockchain. It ingests them into a [speedb](https://github.com/
 store, tracks recent chain history in a witness tree, computes canonicity and
 ledgers, and serves **GraphQL** + **REST** (default `:8080`).
 
-See an instance of the Mina Indexer in action at [MinaSearch](https://minasearch.com).
+This is the o1-labs fork of the Granola Mina Indexer, the indexer behind
+[MinaSearch](https://minasearch.com).
+
+## Public devnet endpoint
+
+o1-labs runs a devnet instance at **<https://devnet-indexer.gcp.o1test.net>**, with
+GraphiQL at [`/graphql`](https://devnet-indexer.gcp.o1test.net/graphql). Start with
+[docs/getting-started.md](docs/getting-started.md).
+
+- Devnet only. There is no public mainnet instance; run the mainnet image yourself
+  (below).
+- Best effort, no uptime guarantee. An upgrade that changes the store format restores
+  the database from a snapshot, so the endpoint can be briefly unready.
+- Limits per client IP: 20 requests a second (bursts up to 60), 300 a minute, 10 open
+  connections, and 120 seconds per request. Above them the endpoint answers 503.
+- For anything you depend on, run your own instance. Releases and their images are on
+  the [releases page](https://github.com/o1-labs/mina-indexer/releases).
+- Bugs and questions: [GitHub issues](https://github.com/o1-labs/mina-indexer/issues).
 
 ## Documentation
 
