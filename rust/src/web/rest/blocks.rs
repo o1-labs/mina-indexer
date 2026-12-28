@@ -31,6 +31,18 @@ fn get_limit(limit: Option<u32>) -> u32 {
     limit.map(|value| value.min(100)).unwrap_or(10)
 }
 
+/// The most blocks a proof's parent chain reaches above its target: ten
+/// transition frontiers
+const MAX_ANCHOR_SPAN: u32 = 10 * MAINNET_TRANSITION_FRONTIER_K;
+
+/// The requested anchor span, capped at [MAX_ANCHOR_SPAN]. Defaults to the
+/// transition-frontier depth `k`.
+fn get_anchor_span(anchor_span: Option<u32>) -> u32 {
+    anchor_span
+        .map(|value| value.min(MAX_ANCHOR_SPAN))
+        .unwrap_or(MAINNET_TRANSITION_FRONTIER_K)
+}
+
 fn format_blocks(blocks: Vec<Block>) -> String {
     format!("{blocks:#?}").replace(",\n]", "\n]")
 }
@@ -97,8 +109,8 @@ pub async fn get_blocks(
 
 #[derive(Deserialize)]
 pub struct ProofQuery {
-    /// How far above the target the canonical parent-chain reaches (bounded).
-    /// Defaults to the transition-frontier depth `k`.
+    /// How far above the target the canonical parent-chain reaches, at most
+    /// [MAX_ANCHOR_SPAN]. Defaults to the transition-frontier depth `k`.
     anchor_span: Option<u32>,
 }
 
@@ -145,7 +157,7 @@ pub async fn get_block_proof(
         }
     };
 
-    let anchor_span = query.anchor_span.unwrap_or(MAINNET_TRANSITION_FRONTIER_K);
+    let anchor_span = get_anchor_span(query.anchor_span);
     let canonicity = match build_canonicity_proof(db, &sh, anchor_span) {
         Ok(canonicity) => canonicity,
         Err(e) => {
@@ -196,4 +208,17 @@ pub async fn get_block_by_state_hash(
     }
 
     HttpResponse::NotFound().finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anchor_span_defaults_to_k_and_is_capped() {
+        assert_eq!(get_anchor_span(None), MAINNET_TRANSITION_FRONTIER_K);
+        assert_eq!(get_anchor_span(Some(4)), 4);
+        assert_eq!(get_anchor_span(Some(MAX_ANCHOR_SPAN)), MAX_ANCHOR_SPAN);
+        assert_eq!(get_anchor_span(Some(u32::MAX)), MAX_ANCHOR_SPAN);
+    }
 }
