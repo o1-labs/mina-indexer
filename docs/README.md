@@ -7,6 +7,8 @@
   typed client. The five-minute path.
 - [indexer-and-archive-node.md](indexer-and-archive-node.md) — how the indexer and
   the archive node differ, and which one to use.
+- [queries.md](queries.md) — common GraphQL queries: accounts, transactions, blocks,
+  tokens, zkApp events and actions.
 
 ## Operating & deploying
 
