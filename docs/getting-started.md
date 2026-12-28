@@ -96,5 +96,6 @@ records).
 ## Where next
 
 - [operating.md](operating.md) — CLI + env reference, tuning, observability, recovery.
+- [queries.md](queries.md) — common queries for wallets, explorers and dashboards.
 - [schema.graphql](schema.graphql) — the full GraphQL SDL.
 - [../ops/README.md](../ops/README.md) — deploying the configless images.
