@@ -1139,14 +1139,14 @@ impl TransactionQueryInput {
         let query = query.expect("query input");
 
         let (min, max, check_height) = match sort_by {
-            BlockHeightAsc | BlockHeightDesc => (block_height, block_height + 1, true),
+            BlockHeightAsc | BlockHeightDesc => (block_height, block_height.saturating_add(1), true),
             GlobalSlotAsc | GlobalSlotDesc | DateTimeAsc | DateTimeDesc => {
                 // no block at the height: no transactions
                 let Some(min_slots) = db.get_block_global_slots_from_height(block_height)? else {
                     return Ok(());
                 };
                 let max_slots = db
-                    .get_block_global_slots_from_height(block_height + 1)?
+                    .get_block_global_slots_from_height(block_height.saturating_add(1))?
                     .unwrap_or_default();
                 (
                     min_slots.iter().min().copied().unwrap_or_default(),

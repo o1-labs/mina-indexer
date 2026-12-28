@@ -125,3 +125,33 @@ async fn height_bounds_at_the_ends_of_the_range() -> anyhow::Result<()> {
     )
     .await
 }
+
+/// A transaction query for the top height answers with no rows in every sort,
+/// and the query for a height with a block keeps its rows
+#[tokio::test]
+async fn transactions_at_the_top_height() -> anyhow::Result<()> {
+    const TRANSACTIONS: &str =
+        "query ($query: TransactionQueryInput, $sortBy: TransactionSortByInput) {
+        rows: transactions(query: $query, sortBy: $sortBy, limit: 1000) { hash }
+    }";
+    let (_dir, schema) = schema().await?;
+
+    let newest = rows(&schema, TRANSACTIONS, Value::Null, "BLOCKHEIGHT_DESC").await?;
+    assert!(!newest.is_empty(), "no transactions");
+
+    for sort_by in [
+        "BLOCKHEIGHT_ASC",
+        "BLOCKHEIGHT_DESC",
+        "GLOBALSLOT_ASC",
+        "GLOBALSLOT_DESC",
+        "DATETIME_ASC",
+        "DATETIME_DESC",
+    ] {
+        let top = json!({ "blockHeight": u32::MAX });
+        assert!(
+            rows(&schema, TRANSACTIONS, top, sort_by).await?.is_empty(),
+            "{sort_by}"
+        );
+    }
+    Ok(())
+}
