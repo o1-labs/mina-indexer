@@ -13,17 +13,24 @@ use actix_cors::Cors;
 use actix_governor::{Governor, GovernorConfigBuilder};
 use actix_web::{
     body::MessageBody,
-    dev::{ServiceRequest, ServiceResponse},
-    error::ErrorPayloadTooLarge,
+    dev::{Payload, ServiceRequest, ServiceResponse},
+    error::{ErrorPayloadTooLarge, PayloadError},
     guard, http,
     middleware::{self, from_fn, Condition, Next},
     web,
-    web::Data,
-    App, Error, HttpServer,
+    web::{Bytes, Data},
+    App, Error, HttpMessage, HttpServer,
 };
 use async_graphql_actix_web::GraphQL;
 use log::{info, warn};
-use std::{net, sync::Arc, time::Duration};
+use futures_core::Stream;
+use std::{
+    net,
+    pin::Pin,
+    sync::Arc,
+    task::{ready, Context, Poll},
+    time::Duration,
+};
 use tokio_graceful_shutdown::{FutureExt, SubsystemHandle};
 
 /// Build the CORS middleware. With an explicit allow-list, only those origins
@@ -49,14 +56,40 @@ fn build_cors(allowed_origins: &[String]) -> Cors {
 #[derive(Clone, Copy)]
 struct BodyLimit(usize);
 
+/// A request body that ends with [PayloadError::Overflow] once more than
+/// `max` bytes have arrived
+struct CappedPayload {
+    payload: Payload,
+    max: usize,
+    read: usize,
+}
+
+impl Stream for CappedPayload {
+    type Item = Result<Bytes, PayloadError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.read > self.max {
+            return Poll::Ready(None);
+        }
+
+        let chunk = ready!(Pin::new(&mut self.payload).poll_next(cx));
+        if let Some(Ok(bytes)) = &chunk {
+            self.read = self.read.saturating_add(bytes.len());
+            if self.read > self.max {
+                return Poll::Ready(Some(Err(PayloadError::Overflow)));
+            }
+        }
+        Poll::Ready(chunk)
+    }
+}
+
 /// Reject oversized requests with HTTP 413 based on the `Content-Length`
 /// header, before the handler reads the body. This covers the GraphQL POST
 /// endpoint, which actix's `PayloadConfig` does *not* bound (async-graphql
-/// reads the body itself). Bodies sent without a `Content-Length` (chunked)
-/// bypass this — the reverse proxy is the backstop for those (see
-/// ops/reverse-proxy/).
+/// reads the body itself). A body sent without a `Content-Length` (chunked)
+/// is capped as it is read: reading it fails once it passes the maximum.
 async fn enforce_body_limit<B: MessageBody>(
-    req: ServiceRequest,
+    mut req: ServiceRequest,
     next: Next<B>,
 ) -> Result<ServiceResponse<B>, Error> {
     if let Some(&BodyLimit(max)) = req.app_data::<BodyLimit>() {
@@ -65,12 +98,24 @@ async fn enforce_body_limit<B: MessageBody>(
             .get(http::header::CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.parse::<usize>().ok());
-        if let Some(len) = len {
-            if len > max {
+        match len {
+            Some(len) if len > max => {
                 return Err(ErrorPayloadTooLarge(
                     "request body exceeds the configured maximum (--web-max-body-bytes)",
                 ));
             }
+            None if max < usize::MAX => {
+                let payload = req.take_payload();
+                let capped = CappedPayload {
+                    payload,
+                    max,
+                    read: 0,
+                };
+                req.set_payload(Payload::from(
+                    Box::pin(capped) as Pin<Box<dyn Stream<Item = _>>>
+                ));
+            }
+            _ => {}
         }
     }
     next.call(req).await
@@ -246,4 +291,60 @@ pub async fn start_web_server<A: net::ToSocketAddrs>(
     .await;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use actix_web::test;
+
+    /// Reads the whole body and answers with its length
+    async fn body_length(body: web::Payload) -> Result<String, Error> {
+        Ok(body.to_bytes().await?.len().to_string())
+    }
+
+    /// The status and body of a POST with `body`, sent with or without a
+    /// `Content-Length`, to a server capping bodies at 16 bytes
+    async fn post(body: Vec<u8>, content_length: bool) -> (u16, String) {
+        let app = test::init_service(
+            App::new()
+                .app_data(BodyLimit(16))
+                .route("/", web::post().to(body_length))
+                .wrap(from_fn(enforce_body_limit)),
+        )
+        .await;
+
+        let req = if content_length {
+            test::TestRequest::post()
+                .uri("/")
+                .set_payload(body)
+                .to_request()
+        } else {
+            let req = test::TestRequest::post().uri("/").to_request();
+            req.replace_payload(Payload::from(body)).0
+        };
+        match test::try_call_service(&app, req).await {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                let body = String::from_utf8(test::read_body(resp).await.to_vec()).unwrap();
+                (status, body)
+            }
+            Err(err) => (
+                err.as_response_error().status_code().as_u16(),
+                err.to_string(),
+            ),
+        }
+    }
+
+    #[actix_web::test]
+    async fn a_body_with_a_length_over_the_cap_is_refused() {
+        assert_eq!(post(vec![b'a'; 16], true).await, (200, "16".into()));
+        assert_eq!(post(vec![b'a'; 17], true).await.0, 413);
+    }
+
+    #[actix_web::test]
+    async fn a_body_without_a_length_is_capped_as_it_is_read() {
+        assert_eq!(post(vec![b'a'; 16], false).await, (200, "16".into()));
+        assert_eq!(post(vec![b'a'; 17], false).await.0, 413);
+    }
 }

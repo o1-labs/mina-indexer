@@ -80,6 +80,7 @@ libc = "0.2.158"
 tokio-graceful-shutdown = { version = "0.*", default-features = false }
 flate2 = "1.0.35"
 actix-governor = "0.10.0"
+futures-core = { version = "0.3", default-features = false }
 
 [dev-dependencies]
 quickcheck = "1.0.3"
