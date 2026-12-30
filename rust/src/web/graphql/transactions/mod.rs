@@ -15,6 +15,7 @@ use crate::{
         AccountUpdate, CommandStatusData,
     },
     ledger::token::TokenAddress,
+    protocol::serialization_types::staged_ledger_diff::TransactionStatusFailedType,
     store::{zkapp::tokens::ZkappTokenStore, IndexerStore},
     utility::store::{
         command::user::{user_commands_iterator_state_hash, user_commands_iterator_txn_hash},
@@ -589,9 +590,7 @@ impl TransactionWithoutBlock {
 
         let failure_reason = match cmd.status {
             CommandStatusData::Applied { .. } => None,
-            CommandStatusData::Failed(failed_types, _) => {
-                failed_types.first().map(|f| f.to_string())
-            }
+            CommandStatusData::Failed(failed_types, _) => failure_reason(&failed_types),
         };
         let is_applied = failure_reason.is_none();
 
@@ -628,6 +627,17 @@ impl TransactionWithoutBlock {
             total_num_zkapp_commands: num_commands[3],
         }
     }
+}
+
+/// The reason a failed command reports: its first failure that is not
+/// `Cancelled`. A zkApp command lists the failures of each account update, and
+/// an update rolled back because another one failed only says `Cancelled`.
+fn failure_reason(failures: &[TransactionStatusFailedType]) -> Option<String> {
+    failures
+        .iter()
+        .find(|failure| **failure != TransactionStatusFailedType::Cancelled)
+        .or(failures.first())
+        .map(ToString::to_string)
 }
 
 /// A single account update inside a zkApp command: whose balance moves, in which token, and
@@ -677,9 +687,7 @@ impl ZkAppCommand {
     pub fn new(cmd: &SignedCommandWithData) -> Self {
         let failure_reason = match &cmd.status {
             CommandStatusData::Applied { .. } => None,
-            CommandStatusData::Failed(failed_types, _) => {
-                failed_types.first().map(|f| f.to_string())
-            }
+            CommandStatusData::Failed(failed_types, _) => failure_reason(failed_types),
         };
         Self {
             hash: cmd.txn_hash.to_string(),
@@ -1635,6 +1643,27 @@ fn balance_change_str(balance_change: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::TransactionQueryInput;
+    use crate::protocol::serialization_types::staged_ledger_diff::TransactionStatusFailedType;
+
+    #[test]
+    fn failure_reason_skips_cancelled_updates() {
+        use TransactionStatusFailedType::{Cancelled, Overflow, UpdateNotPermittedAccess};
+
+        // mainnet block 575032: the cause is in the second failed update
+        assert_eq!(
+            super::failure_reason(&[Cancelled, UpdateNotPermittedAccess, Overflow, Overflow]),
+            Some("Update_not_permitted_access".to_string())
+        );
+        assert_eq!(
+            super::failure_reason(&[Overflow, Cancelled]),
+            Some("Overflow".to_string())
+        );
+        assert_eq!(
+            super::failure_reason(&[Cancelled, Cancelled]),
+            Some("Cancelled".to_string())
+        );
+        assert_eq!(super::failure_reason(&[]), None);
+    }
 
     #[test]
     fn balance_change_str() {
